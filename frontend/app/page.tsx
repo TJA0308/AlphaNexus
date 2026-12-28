@@ -8,6 +8,7 @@ import { ControlsPanel } from "../components/ControlsPanel";
 import { DataTable } from "../components/DataTable";
 import { MetricsGrid } from "../components/MetricsGrid";
 import { RunHistory } from "../components/RunHistory";
+import { WalkForward } from "../components/WalkForward";
 import { API_BASE, fetchExperiment, fetchRuns, replayExperiment, runBacktest } from "../lib/api";
 import { barLabel, dollars, percent, toCsv } from "../lib/format";
 import { SLOW_REQUEST_MS, loadingMessage } from "../lib/status";
@@ -363,6 +364,9 @@ export default function Page() {
             <Tabs.Trigger className="tabs-trigger" value="trades">
               Trades
             </Tabs.Trigger>
+            <Tabs.Trigger className="tabs-trigger" value="walkforward">
+              Walk-forward
+            </Tabs.Trigger>
             <Tabs.Trigger className="tabs-trigger" value="history">
               History
             </Tabs.Trigger>
@@ -415,6 +419,10 @@ export default function Page() {
                 <DataTable rows={tradeRows} emptyMessage={run ? "This run made no trades." : "No trades to display yet."} />
               </div>
             </section>
+          </Tabs.Content>
+
+          <Tabs.Content className="tabs-content" value="walkforward" forceMount>
+            <WalkForward form={form} />
           </Tabs.Content>
 
           <Tabs.Content className="tabs-content" value="history">

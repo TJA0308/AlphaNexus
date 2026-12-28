@@ -51,6 +51,12 @@ def main() -> None:
             experiment.raise_for_status()
             (OUT / "experiment.json").write_text(json.dumps(experiment.json(), separators=(",", ":")) + "\n")
 
+    api_main.fetch_prices = lambda *_args, **_kwargs: fixture_prices("cyclical")
+    grid = [{"fast_window": fast, "slow_window": slow} for fast in (5, 10, 20) for slow in (30, 50)]
+    response = client.post("/walk-forward", json={**base, "strategy": "sma_crossover", "grid": grid})
+    response.raise_for_status()
+    (OUT / "walk-forward.json").write_text(json.dumps(response.json(), separators=(",", ":")) + "\n")
+
     runs = client.get("/backtests")
     runs.raise_for_status()
     (OUT / "runs.json").write_text(json.dumps(runs.json(), indent=2) + "\n")

@@ -5,6 +5,7 @@ import rsiResult from "./fixtures/backtest-rsi.json";
 import smaResult from "./fixtures/backtest-sma.json";
 import runs from "./fixtures/runs.json";
 import experiment from "./fixtures/experiment.json";
+import walkForward from "./fixtures/walk-forward.json";
 
 type Stub = { status?: number; body: unknown; delayMs?: number };
 
@@ -200,6 +201,35 @@ test("excessive costs are rejected before submitting", async ({ page }) => {
   await expect(page.locator(".top-actions .primary-button")).toBeDisabled();
   await expect(page.getByRole("status")).toContainText("1,000 bps");
   expect(posts).toHaveLength(1);
+});
+
+test("walk-forward sends a bounded grid and shows every window", async ({ page }) => {
+  await stubApi(page, { body: smaResult });
+  let sent: { grid: unknown[]; train_bars: number; test_bars: number } | undefined;
+  await page.route("**/walk-forward", (route) => {
+    sent = route.request().postDataJSON();
+    return route.fulfill({ json: walkForward });
+  });
+  await page.goto("/");
+  await expect(page.locator(".badge").first()).toHaveText("AAPL");
+
+  await page.getByRole("tab", { name: "Walk-forward" }).click();
+  await page.getByRole("button", { name: "Run walk-forward" }).click();
+
+  const panel = page.getByRole("tabpanel");
+  await expect(panel.locator("tbody tr")).toHaveCount(walkForward.windows.length);
+  await expect(panel).toContainText(walkForward.sharpe_degradation.toFixed(2));
+  await expect(panel).toContainText("nothing predicts future returns");
+  expect(sent?.grid).toHaveLength(6);
+  expect(sent).toMatchObject({ train_bars: 120, test_bars: 30 });
+
+  // The result survives a visit to another tab, and fits a phone screen.
+  await page.getByRole("tab", { name: "Performance" }).click();
+  await expect(panel.locator("tbody tr")).toHaveCount(0);
+  await page.getByRole("tab", { name: "Walk-forward" }).click();
+  await expect(panel.locator("tbody tr")).toHaveCount(walkForward.windows.length);
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(overflow).toBeLessThanOrEqual(0);
 });
 
 test("the page never scrolls sideways", async ({ page }) => {

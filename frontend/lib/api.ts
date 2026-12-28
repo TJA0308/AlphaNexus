@@ -1,4 +1,12 @@
-import type { BacktestRequest, BacktestResponse, ReplayResponse, RunSummary, SavedExperiment } from "./types";
+import type {
+  BacktestRequest,
+  BacktestResponse,
+  ReplayResponse,
+  RunSummary,
+  SavedExperiment,
+  WalkForwardRequest,
+  WalkForwardResponse,
+} from "./types";
 
 export const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "https://alphanexus-api.onrender.com";
 
@@ -55,6 +63,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 // `save: false` runs the backtest without recording it in the shared history.
 export function runBacktest(body: BacktestRequest, { save = true }: { save?: boolean } = {}) {
   return request<BacktestResponse>(save ? "/backtests" : "/backtests?save=false", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+export function runWalkForward(body: WalkForwardRequest) {
+  return request<WalkForwardResponse>("/walk-forward", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),

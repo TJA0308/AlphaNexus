@@ -124,3 +124,37 @@ export const STRATEGY_LABELS: Record<Strategy, string> = {
   rsi_mean_reversion: "RSI Mean Reversion",
   bollinger_breakout: "Bollinger Breakout",
 };
+
+export type StrategyParams = Pick<
+  BacktestRequest,
+  "fast_window" | "slow_window" | "rsi_window" | "oversold" | "overbought" | "band_window" | "band_std"
+>;
+
+export type WalkForwardRequest = Omit<BacktestRequest, keyof StrategyParams> & {
+  train_bars: number;
+  test_bars: number;
+  grid: Partial<StrategyParams>[];
+};
+
+export type WalkForwardWindow = {
+  train_start: string;
+  train_end: string;
+  test_start: string;
+  test_end: string;
+  params: StrategyParams;
+  train_sharpe: number;
+  test_sharpe: number;
+  test_return: number;
+  executions: number;
+};
+
+export type WalkForwardResponse = {
+  ticker: string;
+  strategy: Strategy;
+  bars: number;
+  unused_bars: number;
+  windows: WalkForwardWindow[];
+  mean_train_sharpe: number;
+  mean_test_sharpe: number;
+  sharpe_degradation: number;
+};

@@ -15,8 +15,9 @@ from alphanexus.backtest import BacktestConfig, run_backtest
 from alphanexus.data import TICKER_PATTERN, MarketDataUnavailable, fetch_prices
 from alphanexus.experiments import engine_provenance, make_snapshot, results_match, snapshot_prices
 from alphanexus.storage import get_experiment, recent_runs, save_run
-from alphanexus.strategies import StrategyConfig, StrategyName
+from alphanexus.strategies import StrategyConfig, StrategyName, warmup_bars
 from alphanexus.validation import MAX_COST_BPS, MAX_STARTING_CASH, MAX_WINDOW
+from alphanexus.walkforward import split_windows, walk_forward
 from api.limits import BacktestLimiter
 
 logger = logging.getLogger(__name__)
@@ -34,7 +35,9 @@ def allowed_origin_regex() -> str | None:
     return os.getenv("ALLOWED_ORIGIN_REGEX") or None
 
 
-class BacktestRequest(BaseModel):
+class MarketRequest(BaseModel):
+    """What to simulate on: shared by single backtests and walk-forward runs."""
+
     model_config = ConfigDict(allow_inf_nan=False)
 
     ticker: str = Field(default="AAPL", min_length=1, max_length=20, pattern=TICKER_PATTERN)
@@ -46,6 +49,13 @@ class BacktestRequest(BaseModel):
     fee_bps: float = Field(default=5, ge=0, le=MAX_COST_BPS)
     slippage_bps: float = Field(default=5, ge=0, le=MAX_COST_BPS)
     allocation: float = Field(default=1, gt=0, le=1)
+
+
+class StrategyParams(BaseModel):
+    """Indicator settings. Only those belonging to the chosen strategy are used."""
+
+    model_config = ConfigDict(allow_inf_nan=False)
+
     fast_window: int = Field(default=20, gt=1, le=MAX_WINDOW)
     slow_window: int = Field(default=50, gt=2, le=MAX_WINDOW)
     rsi_window: int = Field(default=14, gt=1, le=MAX_WINDOW)
@@ -53,6 +63,23 @@ class BacktestRequest(BaseModel):
     overbought: float = Field(default=70, gt=0, lt=100)
     band_window: int = Field(default=20, gt=1, le=MAX_WINDOW)
     band_std: float = Field(default=2, gt=0, le=100)
+
+
+class BacktestRequest(MarketRequest, StrategyParams):
+    pass
+
+
+# Limits that keep one walk-forward request affordable on a small public server.
+MAX_GRID_SIZE = 25
+MAX_WALK_FORWARD_RUNS = 500  # each run has a fixed cost, however short it is
+MAX_WALK_FORWARD_BARS = 1_000_000  # total bars simulated across all runs
+
+
+class WalkForwardRequest(MarketRequest):
+    grid: list[StrategyParams] = Field(min_length=1, max_length=MAX_GRID_SIZE)
+    # Minimums are there because a Sharpe ratio from a handful of bars is noise.
+    train_bars: int = Field(default=120, ge=60, le=5_000)
+    test_bars: int = Field(default=30, ge=20, le=5_000)
 
 
 class Metrics(BaseModel):
@@ -136,6 +163,30 @@ class ReplayResponse(BaseModel):
     relative_tolerance: float = 1e-10
     absolute_tolerance: float = 1e-8
     result: BacktestResponse
+
+
+class WalkForwardWindow(BaseModel):
+    # First and last bar of each slice, both inclusive.
+    train_start: datetime
+    train_end: datetime
+    test_start: datetime
+    test_end: datetime
+    params: StrategyParams
+    train_sharpe: float
+    test_sharpe: float
+    test_return: float
+    executions: int
+
+
+class WalkForwardResponse(BaseModel):
+    ticker: str
+    strategy: StrategyName
+    bars: int
+    unused_bars: int  # trailing bars too few to form another test window
+    windows: list[WalkForwardWindow]
+    mean_train_sharpe: float
+    mean_test_sharpe: float
+    sharpe_degradation: float
 
 
 class StrategyInfo(BaseModel):
@@ -224,19 +275,27 @@ def enforce_backtest_limit(http_request: Request) -> None:
         )
 
 
-def configs(request: BacktestRequest) -> tuple[StrategyConfig, BacktestConfig]:
+def strategy_config(name: StrategyName, params: StrategyParams) -> StrategyConfig:
     strategy = StrategyConfig(
-        name=request.strategy, fast_window=request.fast_window, slow_window=request.slow_window,
-        rsi_window=request.rsi_window, oversold=request.oversold, overbought=request.overbought,
-        band_window=request.band_window, band_std=request.band_std,
+        name=name, fast_window=params.fast_window, slow_window=params.slow_window,
+        rsi_window=params.rsi_window, oversold=params.oversold, overbought=params.overbought,
+        band_window=params.band_window, band_std=params.band_std,
     )
+    strategy.validate()
+    return strategy
+
+
+def portfolio_config(request: MarketRequest) -> BacktestConfig:
     portfolio = BacktestConfig(
         starting_cash=request.starting_cash, fee_bps=request.fee_bps, slippage_bps=request.slippage_bps,
         allocation=request.allocation, interval=request.interval,
     )
-    strategy.validate()
     portfolio.validate()
-    return strategy, portfolio
+    return portfolio
+
+
+def configs(request: BacktestRequest) -> tuple[StrategyConfig, BacktestConfig]:
+    return strategy_config(request.strategy, request), portfolio_config(request)
 
 
 def backtest_response(request: BacktestRequest, result: pd.DataFrame, metrics: dict) -> BacktestResponse:
@@ -349,3 +408,61 @@ def create_backtest(
                 "Result calculated, but not saved. Storage is unavailable or the experiment is too large."
             )
     return response
+
+
+def check_walk_forward_work(bars: int, request: WalkForwardRequest) -> None:
+    """Refuse a request that would cost too much, before simulating anything."""
+    windows = len(split_windows(bars, request.train_bars, request.test_bars))
+    # Per window: every candidate on the train slice, then the winner on train + test.
+    runs = windows * (len(request.grid) + 1)
+    simulated = windows * ((len(request.grid) + 1) * request.train_bars + request.test_bars)
+    if runs > MAX_WALK_FORWARD_RUNS or simulated > MAX_WALK_FORWARD_BARS:
+        raise ValueError(
+            f"walk-forward is too large: {windows} windows x {len(request.grid)} candidates. "
+            "Use a shorter date range, fewer candidates or a longer test window."
+        )
+
+
+@app.post("/walk-forward", response_model=WalkForwardResponse)
+def create_walk_forward(request: WalkForwardRequest, http_request: Request) -> WalkForwardResponse:
+    """Tune on each train window, score the choice on the bars that follow. Nothing is saved."""
+    enforce_backtest_limit(http_request)
+    if request.start >= request.end:
+        raise HTTPException(status_code=400, detail="start date must be before end date")
+
+    try:
+        grid = [strategy_config(request.strategy, params) for params in request.grid]
+        # Every candidate is scored on the train bars after the longest warm-up,
+        # so require that to be at least half of the train window.
+        if max(warmup_bars(config) for config in grid) > request.train_bars // 2:
+            raise ValueError("the longest indicator window must fit within half of the train window")
+        portfolio = portfolio_config(request)
+        prices = fetch_prices(request.ticker.upper(), request.start, request.end, request.interval)
+        check_walk_forward_work(len(prices), request)
+        result = walk_forward(prices, grid, request.train_bars, request.test_bars, portfolio)
+    except MarketDataUnavailable as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    dates = prices["date"]
+    windows = [
+        WalkForwardWindow(
+            train_start=dates.iloc[item.window.train_start],
+            train_end=dates.iloc[item.window.train_end - 1],
+            test_start=dates.iloc[item.window.test_start],
+            test_end=dates.iloc[item.window.test_end - 1],
+            params=StrategyParams.model_validate(item.config, from_attributes=True),
+            train_sharpe=item.train_sharpe,
+            test_sharpe=item.test_sharpe,
+            test_return=item.test_return,
+            executions=len(item.trade_dates),
+        )
+        for item in result.windows
+    ]
+    return WalkForwardResponse(
+        ticker=request.ticker.upper(), strategy=request.strategy, bars=len(prices),
+        unused_bars=len(prices) - result.windows[-1].window.test_end, windows=windows,
+        mean_train_sharpe=result.mean_train_sharpe, mean_test_sharpe=result.mean_test_sharpe,
+        sharpe_degradation=result.sharpe_degradation,
+    )
