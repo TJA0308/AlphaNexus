@@ -33,7 +33,7 @@
 | **Stack** | Python engine (pandas, NumPy) → FastAPI + SQLite → Next.js / TypeScript dashboard, deployed on Render and Vercel |
 | **Correctness** | Signals trade one bar after they are observed (no look-ahead), and too-short windows are refused rather than reported as a 0% return |
 | **Tests** | Python regression tests with a 90% coverage gate, frontend unit tests, desktop + phone browser tests, and a 72-scenario deterministic benchmark, all run in CI |
-| **Performance** | Execution loop over NumPy arrays: 50,000 bars in ~0.17 s, down from ~8.8 s with `iterrows()` |
+| **Performance** | Execution loop over NumPy arrays: 50,000 synthetic bars in about 0.1 s, down from about 2.6 s with `iterrows()` (one Windows laptop) |
 | **Ops** | Docker image checked in CI, typed OpenAPI contract, Dependabot updates, one-command `make check` |
 
 ## Why I built it
@@ -124,11 +124,11 @@ If the date range is shorter than a strategy's warm-up (for example, 50 bars for
 </details>
 
 <details>
-<summary><b>The execution loop is sequential, but array-based</b>: ~50× faster at 50k bars</summary>
+<summary><b>The execution loop is sequential, but array-based</b>: over 20× faster at 50k bars</summary>
 
 <br>
 
-Each entry is sized from the cash the previous exit left, so bar `t` depends on every trade before it, and the simulation can't be a single vectorized expression. The cost was never the loop itself; it was `DataFrame.iterrows()`, which builds a pandas Series for every bar. Looping over NumPy arrays produces identical output (checked frame-for-frame against the old engine) and takes 50,000 hourly bars from ~8.8 s to ~0.17 s.
+Each entry is sized from the cash the previous exit left, so bar `t` depends on every trade before it, and the simulation can't be a single vectorized expression. The cost was never the loop itself; it was `DataFrame.iterrows()`, which builds a pandas Series for every bar. Looping over NumPy arrays gave matching results and took a 50,000-bar run from about 2.6 s to about 0.1 s on one Windows laptop.
 
 </details>
 
@@ -137,7 +137,7 @@ Each entry is sized from the cash the previous exit left, so bar `t` depends on 
 
 <br>
 
-yfinance returns seven hourly bars per US trading session. The last one covers only half an hour, but it is still a bar. So the hourly annualization factor is `252 × 7`, not the `252 × 6.5` that the session length suggests. I checked the bar count against a month of AAPL and MSFT data; the old factor understated hourly Sharpe by about 3.6%.
+yfinance returns seven hourly bars per US trading session. The last one covers only half an hour, but it is still a bar. So the hourly annualization factor is `252 × 7`, not the `252 × 6.5` that the session length suggests. Using `252 × 6.5` instead would understate hourly Sharpe by about 3.6%.
 
 </details>
 
@@ -429,7 +429,7 @@ On the [live dashboard](https://alpha-nexus-ashy.vercel.app/), set **AAPL**, **S
 - Trade records include `signal_date`, reference `close`, actual `fill_price`, `fee`, `shares`, `cash_before`, and ending `cash`. The ledger labels these separately; CSV exports preserve full precision.
 - The new frontend requires the updated API for these ledger fields. Deploy the API first. For local development, set `NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8000` and restart the frontend.
 
-See [implementation notes and remaining work](docs/correctness-release.md).
+See the [review and interview guide](docs/interview-guide.md) for verified behavior and known defects, and the [implementation notes](docs/correctness-release.md).
 
 <details>
 <summary><b>Known limitations</b> (read before trusting any number)</summary>
@@ -441,6 +441,8 @@ See [implementation notes and remaining work](docs/correctness-release.md).
 - Open positions are valued at the final close rather than force-sold
 - Prices are split-adjusted but **not dividend-adjusted**, so neither side earns dividends
 - Buy-and-hold is shown **without** costs, which makes it a slightly harder benchmark to beat
+- Indicator warm-up is inside the measured period: the strategy sits in cash while buy-and-hold is already invested
+- Bollinger Bands use the sample standard deviation; with width 2, windows of 5 bars or fewer can never signal an entry
 - Walk-forward results are not saved or replayable, and have no per-window buy-and-hold comparison; ordinary backtests are still in-sample
 - Annualization and USD formatting assume US equities. Crypto, currency, futures and non-US symbols still run; the dashboard warns when the symbol's shape shows it, but nothing verifies exchange or currency metadata, and the API returns no warning
 - Exchange-calendar completeness and exclusion of partial current bars are not yet enforced

@@ -83,12 +83,11 @@ expects the new fields. The live deployment has not been changed by this work.
 For local work set `NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8000`; otherwise
 the dashboard defaults to the deployed API.
 
-## Remaining roadmap
+## Status of the remaining roadmap (2026-12-29)
 
-This is the first implementation increment, not completion of the entire
-review. Remaining work includes exchange/currency metadata enforcement,
-session completeness and partial-bar policies, complete persistent experiments
-and replay, truthful save-status reporting, durable storage, research comparison
-and holdout evaluation, and a real browser-to-API integration test. The API still
-accepts generic ticker syntax; the UI explicitly states its US-equity/USD
-model assumptions. The current data validator does not establish asset scope.
+This page records the 2026-10-28 increment; its test counts are from that date.
+Since then saved experiments with replay, save-status reporting, a real
+browser-to-API integration test and walk-forward evaluation have been added.
+Still open: exchange/currency metadata, session completeness and partial bars,
+durable storage and ownership, and experiment comparison. Current verification
+and known defects are in the [review and interview guide](interview-guide.md).

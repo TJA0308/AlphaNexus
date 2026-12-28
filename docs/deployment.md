@@ -37,8 +37,8 @@ unrelated Vercel apps. CORS controls browser access; it does not authenticate cl
 
 `POST /backtests`, replay and `POST /walk-forward` share 20 requests per client
 address in each 60-second window, including automatic runs with `save=false`.
-One walk-forward request can run up to 500 simulations (about 4–6 s on a
-development laptop; slower on a small instance) but counts as one request. Further requests return HTTP 429 with
+One walk-forward request can run up to 500 simulations (6.5 s measured for 468
+runs on a development laptop; slower on a small instance) but counts as one request. Further requests return HTTP 429 with
 a `Retry-After` header and a message the dashboard displays. Health and history
 reads remain available. The limiter stores at most 4,096 active client windows;
 at capacity, new clients receive 429 until a window expires.
@@ -56,7 +56,7 @@ SQLite history retains the newest 1,000 saved runs. Each successful save deletes
 older rows in the same transaction. Existing history is trimmed on the next save;
 exports already downloaded by users are unaffected.
 
-The project requires yfinance 1.7 or newer. Its downloader uses per-call result state,
+The project requires yfinance 1.8 or newer. Its downloader uses per-call result state,
 so the application only locks its own cache operations, leaving network calls concurrent.
 See the [upstream downloader](https://github.com/ranaroussi/yfinance/blob/1.7.0/yfinance/multi.py).
 

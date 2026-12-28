@@ -95,4 +95,4 @@ CI runs both the mocked desktop/mobile suite and this real local integration.
 
 Remaining work: durable hosted storage, personal ownership/authentication,
 instrument metadata enforcement, session/partial-bar policies, and experiment
-comparison with held-out evaluation.
+comparison. Walk-forward results are not saved.

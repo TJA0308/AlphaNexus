@@ -45,7 +45,7 @@ P95 engine runtime: 15.00 ms
 Max engine runtime: 23.39 ms
 ```
 
-Before the execution loop moved from `iterrows()` to NumPy arrays, the same run measured 13.71 ms median and 20.85 ms p95. The gain is modest here because each scenario is only up to 503 bars and fixed pandas overhead dominates; it grows with input size (about 50x at 50,000 bars).
+Before the execution loop moved from `iterrows()` to NumPy arrays, the same run measured 13.71 ms median and 20.85 ms p95. The gain is modest here because each scenario is only up to 503 bars and fixed pandas overhead dominates; it grows with input size. A 2026-12-29 re-measurement at 50,000 synthetic bars gave about 2.6 s before the change and 0.085 s after (about 30x), and 0.117 s on the current engine.
 
 These numbers are local machine measurements and can move slightly between runs. The defendable claim is the methodology: deterministic fixtures, fixed scenario matrix, engine-only timing, and a pytest regression test that verifies the same matrix completes successfully.
 
