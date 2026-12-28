@@ -232,6 +232,17 @@ test("walk-forward sends a bounded grid and shows every window", async ({ page }
   expect(overflow).toBeLessThanOrEqual(0);
 });
 
+test("results for a non-US-equity symbol carry a warning", async ({ page }) => {
+  await stubApi(page, (body) => ({ body: { ...smaResult, ticker: body.ticker } }));
+  await page.goto("/");
+  await expect(page.getByText("Sharpe assumes US equity sessions")).toBeVisible();
+
+  await page.fill("#ticker", "BTC-USD");
+  await page.locator(".top-actions .primary-button").click();
+
+  await expect(page.locator(".asset-note")).toContainText("BTC-USD looks like a crypto pair");
+});
+
 test("the page never scrolls sideways", async ({ page }) => {
   // On phones a `1fr` grid track once let the form widen the page past the
   // screen. The mobile project runs this at a phone viewport.

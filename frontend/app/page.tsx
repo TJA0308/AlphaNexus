@@ -3,6 +3,7 @@
 import * as Tabs from "@radix-ui/react-tabs";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { AssetNote } from "../components/AssetNote";
 import { DrawdownChart, EquityChart, type ChartPoint } from "../components/Charts";
 import { ControlsPanel } from "../components/ControlsPanel";
 import { DataTable } from "../components/DataTable";
@@ -354,6 +355,7 @@ export default function Page() {
         ) : null}
         {notice ? <p role="status" className="muted">{notice}</p> : null}
 
+        {run ? <AssetNote ticker={run.response.ticker} /> : null}
         <MetricsGrid metrics={metrics} />
 
         <Tabs.Root className="tabs-root" value={tab} onValueChange={setTab}>

@@ -442,7 +442,7 @@ See [implementation notes and remaining work](docs/correctness-release.md).
 - Prices are split-adjusted but **not dividend-adjusted**, so neither side earns dividends
 - Buy-and-hold is shown **without** costs, which makes it a slightly harder benchmark to beat
 - Walk-forward results are not saved or replayable, and have no per-window buy-and-hold comparison; ordinary backtests are still in-sample
-- Annualization and USD formatting assume US equities; symbol syntax validation does not yet verify exchange/currency metadata
+- Annualization and USD formatting assume US equities. Crypto, currency, futures and non-US symbols still run; the dashboard warns when the symbol's shape shows it, but nothing verifies exchange or currency metadata, and the API returns no warning
 - Exchange-calendar completeness and exclusion of partial current bars are not yet enforced
 - History is shared and bounded; export important experiments before retention removes them
 - yfinance hourly data only reaches back about two years

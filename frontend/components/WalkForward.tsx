@@ -7,6 +7,7 @@ import { barLabel, percent } from "../lib/format";
 import { STRATEGY_LABELS, type BacktestRequest, type WalkForwardRequest, type WalkForwardResponse } from "../lib/types";
 import { validateRequest } from "../lib/validation";
 import { DEFAULT_GRID_LISTS, buildGrid, describeParams, type GridLists } from "../lib/walkforward";
+import { AssetNote } from "./AssetNote";
 import { DataTable } from "./DataTable";
 
 const LIST_FIELDS: Record<BacktestRequest["strategy"], [keyof GridLists, string][]> = {
@@ -127,6 +128,7 @@ export function WalkForward({ form }: { form: BacktestRequest }) {
               `${completed.request.fee_bps} + ${completed.request.slippage_bps} bps costs`,
             ].map((badge) => <span className="badge" key={badge}>{badge}</span>)}
           </div>
+          <AssetNote ticker={completed.response.ticker} />
           <div className="metrics">
             {[
               ["Mean train Sharpe", completed.response.mean_train_sharpe],
