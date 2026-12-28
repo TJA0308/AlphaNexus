@@ -15,11 +15,12 @@ from datetime import datetime, timedelta
 
 import pandas as pd
 import pytest
+from fastapi import Request
 from fastapi.testclient import TestClient
 
 from alphanexus.data import MarketDataUnavailable
 from api.limits import BacktestLimiter
-from api.main import app
+from api.main import app, client_address
 
 
 @pytest.fixture
@@ -434,6 +435,7 @@ def test_saved_experiment_reopens_and_replays_after_process_restart(client, stub
     # A fresh interpreter cannot use the parent's cache or initialized DB state.
     code = """
 import json, sys
+from fastapi import Request
 from fastapi.testclient import TestClient
 import api.main as api
 def forbidden(*args, **kwargs):
@@ -523,3 +525,12 @@ def test_unavailable_history_is_a_service_error(client, monkeypatch):
     monkeypatch.setattr("api.main.get_experiment", fail)
     assert client.get("/backtests").status_code == 503
     assert client.get("/backtests/1").status_code == 503
+
+
+@pytest.mark.parametrize(("render", "expected"), [("true", "203.0.113.7"), ("", "10.0.0.1")])
+def test_client_address_trusts_cloudflare_header_only_on_render(monkeypatch, render, expected):
+    monkeypatch.setenv("RENDER", render)
+    request = Request(
+        {"type": "http", "client": ("10.0.0.1", 1), "headers": [(b"cf-connecting-ip", b"203.0.113.7")]}
+    )
+    assert client_address(request) == expected

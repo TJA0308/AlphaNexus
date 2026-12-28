@@ -202,8 +202,19 @@ def list_backtests(limit: int = Query(default=20, ge=1, le=100)) -> list[dict]:
         raise HTTPException(status_code=503, detail="Run history is temporarily unavailable.") from exc
 
 
+def client_address(http_request: Request) -> str:
+    # On Render the peer is Render's proxy, so visitors would share one budget.
+    # Cloudflare, which fronts Render, sets this header itself and overwrites
+    # anything the caller sent. Elsewhere it is caller-controlled, so ignored.
+    if os.getenv("RENDER") == "true":
+        forwarded = http_request.headers.get("cf-connecting-ip")
+        if forwarded:
+            return forwarded
+    return http_request.client.host if http_request.client else "unknown"
+
+
 def enforce_backtest_limit(http_request: Request) -> None:
-    client = http_request.client.host if http_request.client else "unknown"
+    client = client_address(http_request)
     retry_after = http_request.app.state.backtest_limiter.retry_after(client)
     if retry_after:
         raise HTTPException(
@@ -296,8 +307,6 @@ def create_backtest(
         description="Record the run in the history. The dashboard's automatic first-load run passes false.",
     ),
 ) -> BacktestResponse:
-    # Use the ASGI peer address. Forwarded headers belong to the server's
-    # trusted-proxy configuration, never to an arbitrary caller's header.
     enforce_backtest_limit(http_request)
     if request.start >= request.end:
         raise HTTPException(status_code=400, detail="start date must be before end date")
