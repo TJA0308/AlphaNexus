@@ -62,8 +62,18 @@ the default hosted SQLite filesystem is ephemeral.
 **How does walk-forward evaluation reduce overfitting?** Each window selects a
 configuration on training data and evaluates that choice on subsequent test
 data. Test windows roll forward. This makes the train/test distinction explicit,
-but does not prove a strategy will perform well in the future. Test windows of
-one bar are rejected because a sample standard deviation cannot be estimated.
+but does not prove a strategy will perform well in the future. Strictly, it does
+not reduce overfitting; it measures how much of the train result survives.
+
+**Why are all candidates scored after the longest warm-up?** A long indicator
+window cannot trade during its first bars. Counting those zero-return bars would
+compare candidates over different periods and shrink train Sharpe relative to
+test Sharpe, which is already warmed up. A code review of the module found this;
+it was fixed with a failing test first.
+
+**Why are test windows at least 20 bars in the API?** A Sharpe ratio needs a
+standard deviation, so the engine needs two bars; the API asks for more because
+a ratio from a few bars is mostly noise. Even 20 bars is weak evidence.
 
 **What would you improve next?** Durable hosted storage and per-user ownership,
 instrument and market-session metadata, and feedback from real users. Discuss

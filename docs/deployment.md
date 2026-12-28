@@ -35,8 +35,10 @@ unrelated Vercel apps. CORS controls browser access; it does not authenticate cl
 
 ## Public API Limits
 
-`POST /backtests` accepts 20 requests per client address in each 60-second window,
-including automatic runs with `save=false`. Further requests return HTTP 429 with
+`POST /backtests`, replay and `POST /walk-forward` share 20 requests per client
+address in each 60-second window, including automatic runs with `save=false`.
+One walk-forward request can run up to 500 simulations (about 4–6 s on a
+development laptop; slower on a small instance) but counts as one request. Further requests return HTTP 429 with
 a `Retry-After` header and a message the dashboard displays. Health and history
 reads remain available. The limiter stores at most 4,096 active client windows;
 at capacity, new clients receive 429 until a window expires.

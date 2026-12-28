@@ -145,4 +145,4 @@ What was wrong with the drawdown chart?
 Recharts only renders an `<Area>` inside an `AreaChart` or `ComposedChart`. It was inside a `LineChart`, which drew the axes and silently dropped the series. There was no error, which is why it shipped.
 
 What would you improve next?
-Walk-forward testing (tune parameters on one window, evaluate on the next) and a parameter-sensitivity view, since a single backtest invites overfitting. After that, next-open execution and dividend-adjusted prices.
+A buy-and-hold comparison inside each walk-forward test window and a parameter-sensitivity view, since a good test Sharpe in a rising market says little on its own. After that, next-open execution and dividend-adjusted prices.

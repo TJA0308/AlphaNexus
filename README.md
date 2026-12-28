@@ -29,7 +29,7 @@
 
 | | |
 | --- | --- |
-| **What it does** | Loads market data, runs one of three rule-based strategies, simulates a long-only portfolio with fees and slippage, and compares it with buy-and-hold |
+| **What it does** | Loads market data, runs one of three rule-based strategies, simulates a long-only portfolio with fees and slippage, and compares it with buy-and-hold. Walk-forward evaluation tunes on one period and scores on the next |
 | **Stack** | Python engine (pandas, NumPy) → FastAPI + SQLite → Next.js / TypeScript dashboard, deployed on Render and Vercel |
 | **Correctness** | Signals trade one bar after they are observed (no look-ahead), and too-short windows are refused rather than reported as a 0% return |
 | **Tests** | Python regression tests with a 90% coverage gate, frontend unit tests, desktop + phone browser tests, and a 72-scenario deterministic benchmark, all run in CI |
@@ -148,7 +148,7 @@ yfinance returns seven hourly bars per US trading session. The last one covers o
 
 A malformed request is a 422 (schema) or a 400 (engine rule, such as the fast SMA not being shorter than the slow one). A provider exception, malformed dataset, or empty download is a 502. An empty download is ambiguous: yfinance can swallow an upstream error, so it does not prove the ticker is invalid. The dashboard turns FastAPI's two error shapes (a string or a list of field errors) into one readable message.
 
-The API accepts one ticker per run. Backtest requests are limited to 20 per client address per minute per API process; excess requests return 429 with `Retry-After`. Shared history retains the newest 1,000 saved runs. See [deployment settings](docs/deployment.md#public-api-limits) for proxy configuration and scaling limits.
+The API accepts one ticker per run. Backtest, replay and walk-forward requests share a limit of 20 per client address per minute per API process; excess requests return 429 with `Retry-After`. Shared history retains the newest 1,000 saved runs. See [deployment settings](docs/deployment.md#public-api-limits) for proxy configuration and scaling limits.
 
 </details>
 
@@ -167,6 +167,28 @@ Pydantic models describe every response, so the [OpenAPI page](https://alphanexu
 <br>
 
 Network timing and upstream data revisions make live downloads useless for regression timing. The benchmark runs 8 synthetic OHLCV fixtures (trending, mean-reverting, volatile, shock-and-recovery, and so on) × 3 date windows × 3 strategies = 72 scenarios, and CI fails if the p95 engine time goes over 100 ms. See [benchmarks/README.md](benchmarks/README.md).
+
+</details>
+
+<details>
+<summary><b>Walk-forward evaluation</b>: tune on one period, score on the next</summary>
+
+<br>
+
+Choosing parameters and measuring them on the same data flatters them. The **Walk-forward** tab cuts the history into rolling windows. In each window, the candidate with the best Sharpe on the train bars is run unchanged on the test bars that follow, and the next window starts one test length later, so test periods never overlap.
+
+```text
+|---- train 0 ----|-- test 0 --|
+           |---- train 1 ----|-- test 1 --|
+                      |---- train 2 ----|-- test 2 --|
+```
+
+- A test run starts in cash. Earlier bars only warm up the indicators; no trade happens before the test period.
+- Every candidate is scored on the same train bars, after the longest warm-up in the grid. Warm-up days are forced cash; counting them would penalise long windows and understate train Sharpe relative to test Sharpe.
+- Degradation is mean train Sharpe minus mean test Sharpe. It is an average of per-window ratios, not the Sharpe of one stitched equity curve.
+- One request is limited to 25 candidates, 500 simulation runs and 1,000,000 simulated bars; train windows need at least 60 bars and test windows 20.
+
+**What it does not prove:** that a strategy will make money. Short windows give noisy Sharpe ratios; you still choose the ticker, dates and candidates, and rerunning until the test numbers look good turns them into training data. There is no buy-and-hold comparison per window, and bars after the last full window are not tested. Code: [`alphanexus/walkforward.py`](alphanexus/walkforward.py).
 
 </details>
 
@@ -201,6 +223,7 @@ Interactive docs: **[alphanexus-api.onrender.com/docs](https://alphanexus-api.on
 | `POST` | `/backtests` | Run and save a complete experiment; `?save=false` skips saving |
 | `GET` | `/backtests/{id}` | Reopen/export a complete saved experiment |
 | `POST` | `/backtests/{id}/replay` | Verify saved inputs reproduce the original result without downloads |
+| `POST` | `/walk-forward` | Tune on each train window and score on the following test window; not saved |
 
 New manual runs save their settings, input prices, original results and engine
 provenance together. History offers Open and Clone settings; saved results offer
@@ -369,6 +392,7 @@ alphanexus/             Python engine (no web dependencies)
   strategies.py           Indicator → target position, one-bar lag, warm-up rules
   backtest.py             Cash, shares, fees, slippage, realized PnL
   metrics.py              Return, drawdown, Sharpe, win rate
+  walkforward.py          Rolling train/test windows, per-window tuning
   storage.py              SQLite run history
 api/main.py             FastAPI routes, request and response models
 frontend/
@@ -417,7 +441,7 @@ See [implementation notes and remaining work](docs/correctness-release.md).
 - Open positions are valued at the final close rather than force-sold
 - Prices are split-adjusted but **not dividend-adjusted**, so neither side earns dividends
 - Buy-and-hold is shown **without** costs, which makes it a slightly harder benchmark to beat
-- No walk-forward or out-of-sample parameter selection yet
+- Walk-forward results are not saved or replayable, and have no per-window buy-and-hold comparison; ordinary backtests are still in-sample
 - Annualization and USD formatting assume US equities; symbol syntax validation does not yet verify exchange/currency metadata
 - Exchange-calendar completeness and exclusion of partial current bars are not yet enforced
 - History is shared and bounded; export important experiments before retention removes them
@@ -426,7 +450,7 @@ See [implementation notes and remaining work](docs/correctness-release.md).
 
 </details>
 
-**Next up:** asset metadata validation, durable hosted storage and ownership, then run comparison and chronological holdout evaluation. See [build status](docs/build-status.md).
+**Next up:** asset metadata validation, durable hosted storage and ownership, then run comparison and cost sensitivity. See [build status](docs/build-status.md).
 
 ## License
 

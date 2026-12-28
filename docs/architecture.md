@@ -81,13 +81,19 @@ The engine is long-only by design. Holding either cash or one position keeps pos
 - win rate
 - ending equity
 
+### Walk-forward
+
+`alphanexus/walkforward.py` calls the same engine repeatedly. `split_windows` cuts the history into rolling train/test ranges, `optimize` picks the candidate with the best Sharpe on a train slice, and `walk_forward` runs that choice on the following test slice, using the train bars only to warm up indicators. All candidates are scored on the same train bars (after the longest warm-up), so train and test Sharpe are comparable. The choice for a window never reads its test bars, and a test checks this by corrupting later prices.
+
 ### Interfaces
 
 `api/main.py` exposes the engine through FastAPI. It validates requests with Pydantic, maps engine errors to HTTP status codes, and persists complete experiments plus summaries to SQLite (`alphanexus/storage.py`, one short-lived connection per call, explicitly closed). `POST /backtests?save=false` runs without saving; the dashboard uses it for the example it loads on first visit so the shared history is not filled with identical runs.
 
+`POST /walk-forward` takes the same market and cost settings plus a list of candidates and the two window sizes. It bounds the work before simulating (25 candidates, 500 runs, 1,000,000 bars) and saves nothing.
+
 `alphanexus/experiments.py` captures inputs, configuration, results and engine provenance. Reopening returns the saved result. Replay recomputes preserved input data with the installed engine and compares metrics, equity and trades without network access. The additive SQLite migration preserves old summaries; retention cascades to their snapshots. See [saved experiments](saved-experiments.md) for limits and semantics.
 
-`api/limits.py` enforces 20 backtests per client address per 60-second window in each API process, before market data is fetched. Its client state is bounded and thread-safe. Saving a run trims history to the newest 1,000 rows in the same transaction. Browser origins default to localhost and the live dashboard; additional origins require explicit configuration.
+`api/limits.py` enforces 20 backtest, replay or walk-forward requests per client address per 60-second window in each API process, before market data is fetched. Its client state is bounded and thread-safe. Saving a run trims history to the newest 1,000 rows in the same transaction. Browser origins default to localhost and the live dashboard; additional origins require explicit configuration.
 
 `frontend/` is a Next.js TypeScript dashboard that calls the FastAPI backend:
 
