@@ -36,28 +36,32 @@ export function errorMessage(detail: unknown, status: number): string {
   return `Request failed with status ${status}.`;
 }
 
+// The timer stays armed until the body has been read: fetch resolves as soon as
+// the headers arrive, and a stalled body would otherwise hang forever.
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timedOut = "The API request timed out. The server may be waking up; try again in a moment.";
 
-  let response: Response;
+  let status: number;
+  let detail: unknown;
   try {
-    response = await fetch(`${API_BASE}${path}`, { ...init, signal: controller.signal });
+    const response = await fetch(`${API_BASE}${path}`, { ...init, signal: controller.signal });
+    if (response.ok) return (await response.json()) as T;
+    status = response.status;
+    detail = (await response.json().catch(() => null))?.detail;
   } catch (error) {
-    if (error instanceof DOMException && error.name === "AbortError") {
-      throw new Error("The API request timed out. The server may be waking up; try again in a moment.");
-    }
+    if (error instanceof DOMException && error.name === "AbortError") throw new Error(timedOut);
+    // Only parsing a successful response's body can reach here with this type.
+    if (error instanceof SyntaxError) throw new Error("The API returned an unreadable response.");
     throw new Error("Could not reach the API. Check NEXT_PUBLIC_API_BASE_URL and the server's CORS settings.");
   } finally {
     clearTimeout(timeout);
   }
 
-  if (!response.ok) {
-    const body = await response.json().catch(() => null);
-    throw new Error(errorMessage(body?.detail, response.status));
-  }
-
-  return response.json() as Promise<T>;
+  // An error body cut off by the timeout is caught above and leaves no detail.
+  if (controller.signal.aborted) throw new Error(timedOut);
+  throw new Error(errorMessage(detail, status));
 }
 
 // `save: false` runs the backtest without recording it in the shared history.
