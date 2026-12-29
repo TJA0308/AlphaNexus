@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 
 from alphanexus.backtest import BacktestConfig, run_backtest
+from alphanexus.metrics import sharpe_ratio
 from alphanexus.strategies import StrategyConfig
 from alphanexus.walkforward import Window, optimize, split_windows, walk_forward
 from benchmarks.scenarios import load_fixture
@@ -27,8 +28,10 @@ def prices() -> pd.DataFrame:
     return load_fixture("cyclical")
 
 
-def sharpe(frame: pd.DataFrame, config: StrategyConfig) -> float:
-    return run_backtest(frame, config, COSTS)[1]["sharpe_ratio"]
+def sharpe_from(frame: pd.DataFrame, config: StrategyConfig, start: int) -> float:
+    """Sharpe over bars `start` onwards, trading from cash at `start`."""
+    run, _ = run_backtest(frame, config, COSTS, trade_start=start)
+    return sharpe_ratio(run["strategy_return"].iloc[start:])
 
 
 # --------------------------------------------------------------------------
@@ -77,12 +80,13 @@ def test_data_too_short_for_one_window_is_refused():
 
 def test_optimize_picks_the_highest_sharpe_config():
     data = prices()
-    expected = max(GRID, key=lambda config: sharpe(data, config))
+    # The longest slow window in GRID is 40, so every entry is scored from bar 40.
+    expected = max(GRID, key=lambda config: sharpe_from(data, config, 40))
 
     config, best = optimize(data, GRID, COSTS)
 
     assert config == expected
-    assert best == pytest.approx(sharpe(data, expected))
+    assert best == pytest.approx(sharpe_from(data, expected, 40))
 
 
 def test_ties_go_to_the_earliest_grid_entry():
@@ -105,6 +109,27 @@ def test_configs_that_cannot_warm_up_are_skipped():
 def test_optimize_refuses_when_no_config_can_run():
     with pytest.raises(ValueError):
         optimize(prices().iloc[:15].reset_index(drop=True), GRID, COSTS)
+
+
+def test_warm_up_bars_do_not_count_towards_the_train_score():
+    # A 40-bar SMA cannot hold anything before bar 40. Counting those forced
+    # cash days as returns would shrink the train Sharpe, while the test Sharpe
+    # (already warmed up) has no such days: the two would not be comparable.
+    data, config = prices(), GRID[3]
+
+    _, best = optimize(data, [config], COSTS)
+
+    assert best == pytest.approx(sharpe_from(data, config, 40))
+
+
+def test_every_candidate_is_scored_on_the_same_bars():
+    data, short, long = prices(), GRID[0], GRID[3]  # slow windows 20 and 40
+
+    config, best = optimize(data, [short, long], COSTS)
+
+    scores = {candidate: sharpe_from(data, candidate, 40) for candidate in (short, long)}
+    assert config == max(scores, key=scores.get)
+    assert best == pytest.approx(max(scores.values()))
 
 
 # --------------------------------------------------------------------------

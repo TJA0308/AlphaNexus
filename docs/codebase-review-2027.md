@@ -3,6 +3,12 @@
 Reviewed 2026-10-26 at commit `6d0fe5fc0758d894d06db273e276f18af87a3ec4`.
 This is an evaluation and proposed roadmap, not a claim that the proposed features have been implemented.
 
+> **Historical snapshot.** Much of this has changed since: findings 1, 2, 3, 6, 7
+> and the save-status and integration-test items were addressed, walk-forward was
+> added, and test counts and dependency notes below are out of date. Use the
+> [review and interview guide](interview-guide.md) for the current assessment,
+> resume wording and interview preparation.
+
 ## Verdict
 
 AlphaNexus is already worth putting on an internship resume. It demonstrates a complete request-to-result path, readable domain logic, API design, frontend state management, testing, deployment configuration, and performance work. Its strongest positioning is backend/full-stack engineering applied to research tooling.
@@ -174,81 +180,7 @@ Effort estimates assume focused part-time work and familiarity with the code; ad
 
 Interview preparation should start in stage 1. Avoid postponing applications until every optional feature is complete. Do not add Kubernetes, microservices, an LLM chat panel, more indicators or live brokerage execution merely to lengthen the technology list.
 
-## 2027 resume positioning
+## Resume and interview preparation
 
-This assessment is about project fit, not a prediction of interview callbacks or an assessment of the rest of the resume.
-
-| Role | Current fit | What would make the evidence stronger |
-| --- | --- | --- |
-| Backend / full-stack SWE intern | Strongest fit | Reproducible persistence, failure handling, real user workflow |
-| Fintech / financial-software intern | Good | Data/asset policies, auditable ledger, cost and benchmark correctness |
-| QA / SDET / developer tooling | Good | Independent reference cases, real integration journey, reproducible failures |
-| Data engineering / analytics engineering | Supporting project | Versioned datasets, quality checks, lineage, ingestion/replay |
-| Quant developer | Credible starting point | Numerical references, financial conventions, profiling and stronger research protocol |
-| Quant research / ML research | Limited evidence today | Statistical validation and research methodology; there is no ML model here |
-| Infrastructure / SRE | Supporting evidence | Deployment/recovery exercises, observability, measured load behavior |
-
-Current 2027 postings support emphasizing ownership and fundamentals. Amazon's SDE internship explicitly discusses validating AI-generated code, AI-assisted development, the development lifecycle, and operation. Atlassian lists programming, data structures/algorithms, project experience and system-design awareness. These examples do not establish a universal policy for every employer.
-
-Sources:
-- https://www.amazon.jobs/en/jobs/10552937/software-development-engineer-intern-summer-2027-usa
-- https://www.atlassian.com/company/careers/details/26266
-
-Suggested current resume wording, subject to truthful personal attribution:
-
-- Built a Python/FastAPI and Next.js/TypeScript backtesting workbench with configurable execution costs, benchmark comparison, CSV export and SQLite run history.
-- Added regression coverage for execution timing, indicator warm-up and portfolio accounting; verified 129 Python tests at 97.5% line coverage and 42 frontend unit tests.
-- Implemented a deterministic 72-scenario engine benchmark and CI checks for tests, linting, frontend builds and container health.
-
-Use 2-3 bullets, tailored to the job. Replace a testing bullet with a measured user outcome once one exists. Only claim the 50x optimization after reproducing its evidence and understanding it. Describe deployment as Vercel + Render, with a separately CI-tested Docker image, unless production configuration changes.
-
-## Interview preparation: ownership through demonstrations
-
-The existing `docs/project-defense.md` is a useful map. Update its counts, RSI description and unsupported performance claims, and use it as a practice guide rather than a script to memorize. A source review cannot establish what the author personally understands; a practical rehearsal can.
-
-### Week 1: trace one experiment and calculate it by hand
-
-Draw: React form/state -> HTTP/JSON -> Pydantic -> provider/cache -> normalized data -> indicators -> lagged target -> sequential execution -> metrics -> SQLite -> response -> charts/exports.
-
-Explain where validation, serialization, side effects and failures occur. Reconstruct a six-to-ten-bar SMA example manually, showing signal time, fill time, cash and shares.
-
-For one entry: spend $1,000, reference close $100, slippage 1%, fee 1%. Fill price is $101; position notional is $1,000/1.01; quantity is $1,000/(1.01*101), approximately 9.80296 shares. On exit at reference $110, fill is $108.90 and fee is 1% of gross proceeds, leaving about $1,056.44. Realized PnL is about $56.44. Explain why marking an open position to the close differs from liquidating it with costs.
-
-Study Python dataclasses, pandas rolling/ewm operations, NumPy arrays, floating-point arithmetic, O(n) loop time/memory, sample standard deviation, drawdown, and Sharpe assumptions.
-
-### Week 2: own the backend and data boundaries
-
-Explain 400/422/429/502, why CORS is not authentication, why SQLite transactions matter, why connections close, and what happens on a failed save. Trace a request using logs and a debugger.
-
-Explain threadpool handling of synchronous FastAPI endpoints, the GIL's limits, cache TTL/eviction, duplicate concurrent downloads, process-local limits, and why adding workers changes their meaning. Explain when durable SQLite is enough and when shared Postgres is justified.
-
-Implement one small domain fix independently, starting with a failing test. Good exercises: reject invalid costs, return save status, or add execution-price reporting.
-
-### Week 3: own the frontend, integration and research limitations
-
-Explain React render/state/effects, hydration, why initial dates are set after mount, why displayed results retain their original request, and the difference between TypeScript compile-time types and runtime response validation.
-
-Inspect a browser request and response; explain timeout/error states, charts and export generation. Demonstrate a regression that unit tests miss but a browser test detects, and another that mocked browser tests miss but full-stack integration catches.
-
-Explain the exact next-close model, warm-up policy, dividends, benchmark cost mismatch, partial bars, asset calendars, overfitting, chronological evaluation and repeated holdout inspection. Do not say one signal shift eliminates every possible form of research leakage.
-
-### Week 4: rehearse defending decisions and failures
-
-Prepare a 60-second pitch, a five-minute demo, a ten-minute architecture walkthrough and a deeper debugging conversation. Practice without AI assistance before using AI to critique the explanation.
-
-Prepare three evidence-backed stories: a correctness defect, a performance/design tradeoff, and a user-driven improvement. For each: reproduce the issue, explain the cause, compare alternatives, show the fix/test and acknowledge its limits. Distinguish personal decisions from suggestions generated by tools.
-
-An honest AI-workflow explanation, only if accurate: "I used AI for scaffolding, tests and implementation suggestions. I own the behavior: I can trace the execution, reproduce defects, explain design choices and show the tests I used to verify the changes."
-
-Readiness checks:
-
-- Can you draw the request path without opening the README?
-- Can you explain one entry/exit calculation and one metric by hand?
-- Can you locate and repair a small defect without an AI tool writing the answer?
-- Can you explain what each test layer proves and what it misses?
-- Can you explain why the benchmark excludes downloads and why 72 scenarios is not 72 statistically independent strategy discoveries?
-- Can you explain how a saved run survives deployment and is reproduced after data revisions?
-- Can you state one known limitation before an interviewer discovers it?
-- Can you demonstrate a real user completing the intended workflow?
-
-Continue separate data-structures/algorithms and general interview practice. Project fluency complements those skills; it does not replace them.
+The resume wording and study plan that were here are superseded by the
+[review and interview guide](interview-guide.md).

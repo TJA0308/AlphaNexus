@@ -15,11 +15,12 @@ from datetime import datetime, timedelta
 
 import pandas as pd
 import pytest
+from fastapi import Request
 from fastapi.testclient import TestClient
 
 from alphanexus.data import MarketDataUnavailable
 from api.limits import BacktestLimiter
-from api.main import app
+from api.main import app, client_address
 
 
 @pytest.fixture
@@ -434,6 +435,7 @@ def test_saved_experiment_reopens_and_replays_after_process_restart(client, stub
     # A fresh interpreter cannot use the parent's cache or initialized DB state.
     code = """
 import json, sys
+from fastapi import Request
 from fastapi.testclient import TestClient
 import api.main as api
 def forbidden(*args, **kwargs):
@@ -523,3 +525,114 @@ def test_unavailable_history_is_a_service_error(client, monkeypatch):
     monkeypatch.setattr("api.main.get_experiment", fail)
     assert client.get("/backtests").status_code == 503
     assert client.get("/backtests/1").status_code == 503
+
+
+@pytest.mark.parametrize(("render", "expected"), [("true", "203.0.113.7"), ("", "10.0.0.1")])
+def test_client_address_trusts_cloudflare_header_only_on_render(monkeypatch, render, expected):
+    monkeypatch.setenv("RENDER", render)
+    request = Request(
+        {"type": "http", "client": ("10.0.0.1", 1), "headers": [(b"cf-connecting-ip", b"203.0.113.7")]}
+    )
+    assert client_address(request) == expected
+
+
+# --------------------------------------------------------------------------
+# Walk-forward
+# --------------------------------------------------------------------------
+
+
+def walk_forward_request(**overrides) -> dict:
+    payload = {
+        "ticker": "aapl",
+        "start": "2024-01-01",
+        "end": "2024-12-31",
+        "train_bars": 60,
+        "test_bars": 20,
+        "grid": [{"fast_window": 5, "slow_window": 20}, {"fast_window": 10, "slow_window": 25}],
+    }
+    payload.update(overrides)
+    return payload
+
+
+def serve_prices(monkeypatch, rows: int) -> None:
+    monkeypatch.setattr("api.main.fetch_prices", lambda *_args, **_kwargs: trending_prices(rows))
+
+
+def test_walk_forward_reports_each_window_and_the_summary(client, monkeypatch):
+    serve_prices(monkeypatch, 130)
+
+    response = client.post("/walk-forward", json=walk_forward_request())
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ticker"] == "AAPL"
+    assert (body["bars"], len(body["windows"]), body["unused_bars"]) == (130, 3, 10)
+    first = body["windows"][0]
+    assert first["train_start"].startswith("2024-01-01")
+    assert first["train_end"].startswith("2024-02-29")  # bar 59, inclusive
+    assert first["test_start"].startswith("2024-03-01")
+    assert first["params"]["slow_window"] in (20, 25)
+    trains = [window["train_sharpe"] for window in body["windows"]]
+    tests = [window["test_sharpe"] for window in body["windows"]]
+    assert body["sharpe_degradation"] == pytest.approx((sum(trains) - sum(tests)) / 3)
+    # Walk-forward results are not experiments, so history stays empty.
+    assert client.get("/backtests").json() == []
+
+
+@pytest.mark.parametrize("overrides", [
+    {"ticker": "AAPL MSFT"},
+    {"grid": []},
+    {"grid": [{}] * 26},
+    {"train_bars": 59},
+    {"test_bars": 19},
+    {"train_bars": 5_001},
+])
+def test_walk_forward_rejects_out_of_bounds_inputs(client, overrides):
+    assert client.post("/walk-forward", json=walk_forward_request(**overrides)).status_code == 422
+
+
+@pytest.mark.parametrize("overrides, message", [
+    ({"start": "2024-12-31"}, "before end date"),
+    ({"grid": [{"fast_window": 30, "slow_window": 20}]}, "fast_window"),
+    ({"grid": [{"fast_window": 5, "slow_window": 30}]}, "half of the train window"),
+    ({"train_bars": 120, "test_bars": 60}, "at least one full window"),
+])
+def test_walk_forward_explains_unusable_settings(client, monkeypatch, overrides, message):
+    serve_prices(monkeypatch, 130)
+
+    response = client.post("/walk-forward", json=walk_forward_request(**overrides))
+
+    assert response.status_code == 400
+    assert message in response.json()["detail"]
+
+
+def test_walk_forward_refuses_too_much_work_before_simulating(client, monkeypatch):
+    serve_prices(monkeypatch, 800)  # 37 windows x 26 runs is over the 500-run limit
+    monkeypatch.setattr("api.main.walk_forward", lambda *_args: pytest.fail("should not simulate"))
+
+    response = client.post(
+        "/walk-forward", json=walk_forward_request(grid=[{"fast_window": 5, "slow_window": 20}] * 25)
+    )
+
+    assert response.status_code == 400
+    assert "too large" in response.json()["detail"]
+
+
+def test_walk_forward_reports_a_provider_failure_as_502(client, monkeypatch):
+    def fail(*_args, **_kwargs):
+        raise MarketDataUnavailable("provider down")
+
+    monkeypatch.setattr("api.main.fetch_prices", fail)
+
+    assert client.post("/walk-forward", json=walk_forward_request()).status_code == 502
+
+
+def test_walk_forward_shares_the_backtest_rate_limit(client, monkeypatch):
+    serve_prices(monkeypatch, 130)
+    app.state.backtest_limiter = BacktestLimiter(limit=1)
+
+    assert client.post("/walk-forward", json=walk_forward_request()).status_code == 200
+    response = client.post("/backtests", json=valid_request())
+
+    assert response.status_code == 429
+    assert "Retry-After" in response.headers

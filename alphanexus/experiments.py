@@ -16,7 +16,7 @@ import pandas as pd
 from alphanexus.validation import validate_prices
 
 SNAPSHOT_VERSION = 1
-ENGINE_VERSION = "2"  # SMA-seeded Wilder RSI and audited next-close execution.
+ENGINE_VERSION = "3"  # Benchmark and Sharpe start at the first bar the strategy can trade.
 
 
 def canonical_json(value: object) -> str:

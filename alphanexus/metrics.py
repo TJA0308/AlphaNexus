@@ -30,7 +30,7 @@ def max_drawdown(equity_curve: pd.Series) -> float:
 
 def sharpe_ratio(returns: pd.Series, interval: str = "1d", risk_free_rate: float = 0.0) -> float:
     clean_returns = returns.dropna()
-    if clean_returns.empty or clean_returns.std() == 0:
+    if len(clean_returns) < 2 or clean_returns.std() == 0:
         return 0.0
 
     period_rf = risk_free_rate / annualization_factor(interval)
@@ -38,7 +38,9 @@ def sharpe_ratio(returns: pd.Series, interval: str = "1d", risk_free_rate: float
     return float((excess.mean() / excess.std()) * math.sqrt(annualization_factor(interval)))
 
 
-def summarize_performance(result: pd.DataFrame, interval: str = "1d") -> dict[str, float | int]:
+def summarize_performance(
+    result: pd.DataFrame, interval: str = "1d", *, first_bar: int = 0
+) -> dict[str, float | int]:
     if result.empty:
         raise ValueError("result cannot be empty")
 
@@ -69,7 +71,8 @@ def summarize_performance(result: pd.DataFrame, interval: str = "1d") -> dict[st
         # with no risk adjustment. Naming it alpha would overstate it.
         "excess_return_vs_benchmark": total_return - benchmark_return,
         "max_drawdown": max_drawdown(result["portfolio_value"]),
-        "sharpe_ratio": sharpe_ratio(result["strategy_return"], interval),
+        # Bars before `first_bar` are forced cash, not results.
+        "sharpe_ratio": sharpe_ratio(result["strategy_return"].iloc[first_bar:], interval),
         "trade_count": int(len(exits)),
         "win_rate": float(len(profitable_exits) / len(exits)) if len(exits) else 0.0,
         "ending_equity": ending_equity,

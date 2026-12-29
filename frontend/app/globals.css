@@ -612,3 +612,23 @@ th {
     overflow-x: auto;
   }
 }
+
+/* The walk-forward tab stays mounted so its result survives switching tabs. */
+.tabs-content[data-state="inactive"] {
+  display: none;
+}
+
+.walk-fields {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  margin-top: 12px;
+}
+
+.asset-note {
+  margin-top: 8px;
+}
+
+.walk-badges {
+  margin-top: 16px;
+}

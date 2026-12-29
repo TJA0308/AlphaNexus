@@ -35,8 +35,10 @@ unrelated Vercel apps. CORS controls browser access; it does not authenticate cl
 
 ## Public API Limits
 
-`POST /backtests` accepts 20 requests per client address in each 60-second window,
-including automatic runs with `save=false`. Further requests return HTTP 429 with
+`POST /backtests`, replay and `POST /walk-forward` share 20 requests per client
+address in each 60-second window, including automatic runs with `save=false`.
+One walk-forward request can run up to 500 simulations (6.5 s measured for 468
+runs on a development laptop; slower on a small instance) but counts as one request. Further requests return HTTP 429 with
 a `Retry-After` header and a message the dashboard displays. Health and history
 reads remain available. The limiter stores at most 4,096 active client windows;
 at capacity, new clients receive 429 until a window expires.
@@ -44,15 +46,17 @@ at capacity, new clients receive 429 until a window expires.
 Limits are held in memory and reset on restart. Each worker has its own budget;
 the current Render command runs one worker. Before adding workers or replicas,
 move enforcement to a shared gateway or store. Clients sharing an IP share a budget.
-The limiter uses the ASGI client address and never reads forwarded headers itself.
-When deploying behind a proxy, configure Uvicorn to trust forwarded addresses only
-from the actual proxy; verify that separate visitors have separate client addresses.
+On Render (`RENDER=true`, set by the platform) the limiter identifies visitors by
+Cloudflare's `CF-Connecting-IP` header. Everywhere else it uses the ASGI client
+address and ignores that header, because a caller could set it. Behind another
+proxy, configure Uvicorn to trust forwarded addresses only from that proxy and
+verify that separate visitors have separate client addresses.
 
 SQLite history retains the newest 1,000 saved runs. Each successful save deletes
 older rows in the same transaction. Existing history is trimmed on the next save;
 exports already downloaded by users are unaffected.
 
-The project requires yfinance 1.7 or newer. Its downloader uses per-call result state,
+The project requires yfinance 1.8 or newer. Its downloader uses per-call result state,
 so the application only locks its own cache operations, leaving network calls concurrent.
 See the [upstream downloader](https://github.com/ranaroussi/yfinance/blob/1.7.0/yfinance/multi.py).
 
@@ -88,7 +92,7 @@ Render's free tier puts the service to sleep after about 15 minutes without traf
 1. Create a free monitor at an uptime service such as UptimeRobot.
 2. Point an HTTP check at `https://your-render-api.onrender.com/health` every 5 minutes.
 
-One always-on service fits within Render's free monthly hours. The repository's `Keep backend warm` workflow pings the same endpoint on a schedule, but GitHub runs scheduled workflows on a best-effort basis (in practice every few hours), so treat it as a fallback only.
+One always-on service fits within Render's free monthly hours.
 
 ## Deployment Order
 

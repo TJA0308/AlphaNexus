@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Literal
 
@@ -44,6 +45,14 @@ class StrategyConfig:
                 raise ValueError("oversold must be below overbought, and overbought below 100")
         if self.name == "bollinger_breakout":
             finite_number("band_std", self.band_std, minimum=0, maximum=100, inclusive=False)
+            # The window includes the close being tested, so that close can sit at
+            # most (n - 1) / sqrt(n) sample standard deviations above the mean.
+            reachable = (self.band_window - 1) / math.sqrt(self.band_window)
+            if self.band_std >= reachable:
+                raise ValueError(
+                    f"band_std must be below {reachable:.2f} for a {self.band_window}-bar band; "
+                    "a wider band can never be broken, so the strategy would never trade"
+                )
 
 
 def warmup_bars(config: StrategyConfig) -> int:

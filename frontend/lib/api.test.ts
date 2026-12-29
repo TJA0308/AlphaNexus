@@ -122,3 +122,38 @@ it("opens a saved experiment and requests a read-only replay without resubmittin
   expect(fetchMock.mock.calls[1][1].method).toBe("POST");
   expect(fetchMock.mock.calls[1][1].body).toBeUndefined();
 });
+
+describe("timeout", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // Headers arrive at once, then the body never finishes. Like real fetch, the
+  // stream only errors if the request's signal is aborted.
+  function stalledFetch(status: number) {
+    return vi.fn().mockImplementation(async (_url: string, init: RequestInit) => new Response(
+      new ReadableStream({
+        start(controller) {
+          init.signal?.addEventListener("abort", () => controller.error(new DOMException("aborted", "AbortError")));
+        },
+      }),
+      { status },
+    ));
+  }
+
+  it.each([200, 502])("covers reading the body of a %i response", async (status) => {
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", stalledFetch(status));
+
+    const outcome = expect(runBacktest(request)).rejects.toThrow(/timed out/);
+    await vi.advanceTimersByTimeAsync(90_000);
+
+    await outcome;
+  });
+
+  it("reports an unreadable success body", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("<html>", { status: 200 })));
+
+    await expect(runBacktest(request)).rejects.toThrow(/unreadable response/);
+  });
+});

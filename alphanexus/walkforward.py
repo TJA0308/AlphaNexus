@@ -60,7 +60,7 @@ class WalkForwardResult:
 
     @property
     def sharpe_degradation(self) -> float:
-        """Mean train Sharpe minus mean test Sharpe. Large and positive means overfit."""
+        """Mean train Sharpe minus mean test Sharpe. Positive means worse on unseen bars."""
         return self.mean_train_sharpe - self.mean_test_sharpe
 
 
@@ -87,20 +87,27 @@ def optimize(
 ) -> tuple[StrategyConfig, float]:
     """Return the grid entry with the highest Sharpe on `prices`, and that Sharpe.
 
-    - Skip configs whose warm-up needs more bars than `prices` has
-      (`warmup_bars(config) > len(prices)`); they cannot be evaluated.
+    - Every candidate is scored on the same bars: those after the longest
+      warm-up in the grid. Warm-up bars are forced cash, not results. Counting
+      them would penalise long windows and shrink the train Sharpe relative to
+      the test Sharpe, which never contains warm-up.
+    - Skip configs that would leave fewer than two bars to score.
     - Ties go to the earliest entry in `grid`, so results are deterministic.
     - Raise ValueError if no config can be evaluated.
     """
+    settings = backtest_config or BacktestConfig()
+    eligible = [config for config in grid if warmup_bars(config) < len(prices)]
+    if not eligible:
+        raise ValueError("no configuration can be evaluated")
+    # `warmup_bars - 1` is the index of the first bar that can hold a position.
+    first_scored = max(warmup_bars(config) for config in eligible) - 1
+
     best = None
-    for config in grid:
-        if warmup_bars(config) > len(prices):
-            continue
-        score = float(run_backtest(prices, config, backtest_config)[1]["sharpe_ratio"])
+    for config in eligible:
+        run, _ = run_backtest(prices, config, settings, trade_start=first_scored)
+        score = sharpe_ratio(run["strategy_return"].iloc[first_scored:], settings.interval)
         if best is None or score > best[1]:
             best = (config, score)
-    if best is None:
-        raise ValueError("no configuration can be evaluated")
     return best
 
 
