@@ -5,36 +5,53 @@
 **A full-stack backtesting workbench that tests simple, explainable trading rules against buy-and-hold, and shows every assumption behind the result.**
 
 [![CI](https://github.com/TJA0308/AlphaNexus/actions/workflows/ci.yml/badge.svg)](https://github.com/TJA0308/AlphaNexus/actions/workflows/ci.yml)
-[![Coverage](https://img.shields.io/badge/coverage-97%25-brightgreen)](#testing-and-ci)
+[![Coverage](https://img.shields.io/badge/coverage-95%25-brightgreen)](#testing-and-ci)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-4169E1?logo=postgresql&logoColor=white)
+![SQLAlchemy](https://img.shields.io/badge/SQLAlchemy-D71F00?logo=sqlalchemy&logoColor=white)
 ![Next.js](https://img.shields.io/badge/Next.js-15-000000?logo=nextdotjs&logoColor=white)
 ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)
-![Docker](https://img.shields.io/badge/Docker-2496ED?logo=docker&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker_Compose-2496ED?logo=docker&logoColor=white)
+![Prometheus](https://img.shields.io/badge/Prometheus_metrics-E6522C?logo=prometheus&logoColor=white)
 
 [![Open the live dashboard](https://img.shields.io/badge/▶_Open_the_live_dashboard-2f80ed?style=for-the-badge)](https://alpha-nexus-ashy.vercel.app/)
 [![Try the API](https://img.shields.io/badge/Try_the_API-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://alphanexus-api.onrender.com/docs)
 
-<img src="docs/demo.gif" alt="The dashboard loads an example AAPL backtest, switches to RSI mean reversion and reruns it, then shows the trade ledger and run history" width="900">
+<img src="docs/demo.gif" alt="The dashboard shows an AAPL backtest, its trade ledger, then a walk-forward run with a result for each window" width="900">
 
 </div>
 
 > [!NOTE]
 > The dashboard runs an example AAPL backtest as soon as it opens. The API runs on Render's free tier, which sleeps when idle. If it has been asleep, the first request can take up to a minute to wake it, and the dashboard tells you while it waits.
 
-**Contents:** [At a glance](#at-a-glance) · [Architecture](#architecture) · [Engineering decisions](#engineering-decisions) · [Strategies](#strategies) · [API](#api) · [Run it locally](#run-it-locally) · [Testing and CI](#testing-and-ci) · [Project structure](#project-structure) · [Limitations](#limitations-and-roadmap)
+**Contents:** [Try it](#try-it-in-60-seconds) · [At a glance](#at-a-glance) · [Architecture](#architecture) · [Engineering decisions](#engineering-decisions) · [Strategies](#strategies) · [API](#api) · [Run it locally](#run-it-locally) · [Testing and CI](#testing-and-ci) · [Limitations](#limitations-and-roadmap)
+
+## Try it in 60 seconds
+
+On the [live dashboard](https://alpha-nexus-ashy.vercel.app/):
+
+1. **Read the first result.** An AAPL backtest loads by itself, with costs, next to buy-and-hold.
+2. **Open Trades.** Each row shows when the signal was seen, the bar it filled on, the fill price and the fee.
+3. **Open Walk-forward and run it.** Settings are chosen on one period and scored on the next, as a background job.
+4. **Change the strategy and press Run Backtest**, then open History to reopen the saved run and verify its replay.
+
+![Walk-forward result: four windows, with a mean train Sharpe of 1.34 falling to 0.14 on unseen data](docs/walk-forward.jpeg)
+
+In this run (captured December 2026) the settings that looked best in training had a mean Sharpe of 1.34 there and 0.14 on the bars that followed. Four short windows are weak evidence either way, and the page says so.
 
 ## At a glance
 
 | | |
 | --- | --- |
-| **What it does** | Loads market data, runs one of three rule-based strategies, simulates a long-only portfolio with fees and slippage, and compares it with buy-and-hold. Walk-forward evaluation tunes on one period and scores on the next |
-| **Stack** | Python engine (pandas, NumPy) → FastAPI + SQLAlchemy (SQLite or PostgreSQL), background job queue → Next.js / TypeScript dashboard, deployed on Render and Vercel |
-| **Correctness** | Signals trade one bar after they are observed (no look-ahead), and too-short windows are refused rather than reported as a 0% return |
-| **Tests** | Python regression tests with a 90% coverage gate, frontend unit tests, desktop + phone browser tests, and a 72-scenario deterministic benchmark, all run in CI |
+| **What it does** | Runs one of three rule-based strategies on market data, simulates a long-only portfolio with fees and slippage, and compares it with buy-and-hold |
+| **Backend** | FastAPI, SQLAlchemy and Alembic (SQLite or PostgreSQL), a database-backed job queue, JSON logs and Prometheus metrics |
+| **Frontend** | Next.js and TypeScript, tested with Vitest and Playwright on desktop and phone viewports |
+| **Correctness** | Signals trade one bar after they are observed (no look-ahead), and settings that could never trade are refused rather than reported as 0% |
+| **Tests** | 242 Python tests (95% line coverage) run on SQLite and PostgreSQL, 67 frontend unit tests, 17 browser scenarios and a 72-scenario benchmark |
 | **Performance** | Execution loop over NumPy arrays: 50,000 synthetic bars in about 0.1 s, down from about 2.6 s with `iterrows()` (one Windows laptop) |
-| **Ops** | Docker image checked in CI, typed OpenAPI contract, Dependabot updates, one-command `make check` |
 
 ## Why I built it
 
@@ -47,11 +64,12 @@ AlphaNexus makes that pipeline inspectable. Data loading, indicators, signals, p
 ```mermaid
 flowchart LR
     U([Browser]) --> W["Next.js dashboard<br/>(Vercel)"]
-    W -- "POST /backtests" --> A["FastAPI<br/>(Render, native Python)"]
+    W --> A["FastAPI<br/>(Render)"]
     A --> E["alphanexus engine<br/>pandas + NumPy"]
-    E --> Y[("yfinance<br/>market data")]
-    A --> S[("SQLite<br/>run history")]
-    E -.-> C["15-minute<br/>in-memory cache"]
+    E --> Y[("yfinance<br/>+ 15-minute cache")]
+    A -- "history, queued jobs" --> D[("SQLite or<br/>PostgreSQL")]
+    K["Job worker<br/>(thread or process)"] -- "claims jobs" --> D
+    K --> E
 ```
 
 <details>
@@ -193,6 +211,32 @@ Choosing parameters and measuring them on the same data flatters them. The **Wal
 </details>
 
 <details>
+<summary><b>Slow work is a background job, queued in the database</b></summary>
+
+<br>
+
+```mermaid
+sequenceDiagram
+    participant D as Dashboard
+    participant A as FastAPI
+    participant Q as jobs table
+    participant W as Worker
+
+    D->>A: POST /walk-forward/jobs
+    A->>Q: insert (queued)
+    A-->>D: 202 + job id
+    W->>Q: claim (FOR UPDATE SKIP LOCKED)
+    W->>W: run walk-forward
+    W->>Q: store result or error
+    D->>A: GET /jobs/{id} every second
+    A-->>D: status, then result
+```
+
+A job whose worker disappears is retried up to three times, so it can run more than once; that is safe because it only computes a result. The queue holds at most 50 pending jobs. A message broker would be one more service to run for a queue this small.
+
+</details>
+
+<details>
 <summary><b>The engine is long-only by design</b></summary>
 
 <br>
@@ -259,7 +303,7 @@ curl -X POST "https://alphanexus-api.onrender.com/backtests?save=false" \
 </details>
 
 <details>
-<summary><b>Example response</b> (trimmed: the real one has 251 equity points)</summary>
+<summary><b>Example response</b> (trimmed: the real one has 252 equity points)</summary>
 
 <br>
 
@@ -268,21 +312,22 @@ curl -X POST "https://alphanexus-api.onrender.com/backtests?save=false" \
   "ticker": "AAPL",
   "strategy": "sma_crossover",
   "metrics": {
-    "total_return": 0.2884,
-    "benchmark_return": 0.3585,
-    "excess_return_vs_benchmark": -0.0702,
+    "total_return": 0.2793,
+    "benchmark_return": 0.4475,
+    "excess_return_vs_benchmark": -0.1683,
     "max_drawdown": -0.1175,
-    "sharpe_ratio": 1.5399,
+    "sharpe_ratio": 1.6673,
     "trade_count": 2,
     "win_rate": 1.0,
-    "ending_equity": 12883.53
+    "ending_equity": 12792.6
   },
   "equity_curve": [
     { "date": "2024-01-02T00:00:00", "close": 185.64, "portfolio_value": 10000.0,
       "benchmark_value": 10000.0, "drawdown": 0.0, "signal": 0, "trade_signal": 0 }
   ],
   "trades": [
-    { "date": "2024-05-10T00:00:00", "close": 183.05, "trade_signal": 1, "shares": 54.5753,
+    { "date": "2024-05-10T00:00:00", "signal_date": "2024-05-09T00:00:00", "close": 183.05,
+      "fill_price": 183.14, "fee": 5.0, "trade_signal": 1, "shares": 54.5753,
       "cash": 0.0, "portfolio_value": 9990.01, "realized_pnl": 0.0 }
   ]
 }
@@ -414,7 +459,7 @@ frontend/
   lib/                    API client, types, formatting, validation, status (+ Vitest)
 benchmarks/             Synthetic fixtures, scenario matrix, timing runner
 tests/                  pytest suite
-docs/                   Architecture, deployment, demo media
+docs/                   Architecture, deployment, saved experiments, demo media
 Makefile                One-command dev, test, and CI checks
 Dockerfile              API image (checked in CI)
 ```
@@ -422,27 +467,17 @@ Dockerfile              API image (checked in CI)
 </details>
 
 <details>
-<summary><b>Reproduce the screenshot below</b></summary>
+<summary><b>Dashboard screenshot</b></summary>
 
 <br>
 
-![AlphaNexus dashboard showing performance metrics, an equity curve, and drawdown](docs/dashboard.jpeg)
+![The dashboard with metrics, equity curve and drawdown for the default AAPL run](docs/dashboard.jpeg)
 
-On the [live dashboard](https://alpha-nexus-ashy.vercel.app/), set **AAPL**, **SMA Crossover**, interval **1h**, **2025-07-01 → 2026-07-01**, SMA windows **17 / 61**, **$10,000** cash, **5 bps** fee, and **5 bps** slippage. Values can shift slightly if the data provider revises its history.
+The default run on first load (AAPL, SMA 17/50, the past year, $10,000, 5 bps fee and slippage), captured December 2026. The dates move each day, so your numbers will differ.
 
 </details>
 
 ## Limitations and roadmap
-
-### Correctness and execution audit update
-
-- Fees and slippage must each be finite and between 0 and 1,000 bps (0–10%) per execution. This is a research input limit. Starting cash is positive and at most $1 trillion; indicator windows are bounded at 10,000 bars.
-- Validation runs in the engine as well as the API. Dates must be valid and unique; supplied prices must be positive and finite, volume nonnegative, and OHLC consistent. Invalid rows are rejected before indicators rather than silently dropped.
-- RSI uses the arithmetic mean of the first window of changes to seed Wilder smoothing. RSI results can therefore differ from earlier versions, which used a first-change EWM seed.
-- Trade records include `signal_date`, reference `close`, actual `fill_price`, `fee`, `shares`, `cash_before`, and ending `cash`. The ledger labels these separately; CSV exports preserve full precision.
-- The new frontend requires the updated API for these ledger fields. Deploy the API first. For local development, set `NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8000` and restart the frontend.
-
-See the [review and interview guide](docs/interview-guide.md) for verified behavior and known defects, and the [implementation notes](docs/correctness-release.md).
 
 <details>
 <summary><b>Known limitations</b> (read before trusting any number)</summary>
@@ -459,13 +494,16 @@ See the [review and interview guide](docs/interview-guide.md) for verified behav
 - Walk-forward results are not saved or replayable, and have no per-window buy-and-hold comparison; ordinary backtests are still in-sample
 - Annualization and USD formatting assume US equities. Crypto, currency, futures and non-US symbols still run; the dashboard warns when the symbol's shape shows it, but nothing verifies exchange or currency metadata, and the API returns no warning
 - Exchange-calendar completeness and exclusion of partial current bars are not yet enforced
-- History is shared and bounded; export important experiments before retention removes them
+- Fees and slippage are limited to 0–1,000 bps per execution, starting cash to $1 trillion and indicator windows to 10,000 bars
+- There is no login: history is shared by all visitors
+- History is bounded; export important experiments before retention removes them
 - yfinance hourly data only reaches back about two years
-- SQLite history resets when Render redeploys (no persistent disk on the free tier)
+- Without `DATABASE_URL`, the hosted history is a SQLite file that resets when Render redeploys
+- Not load tested
 
 </details>
 
-**Next up:** asset metadata validation, durable hosted storage and ownership, then run comparison and cost sensitivity. See [build status](docs/build-status.md).
+**Next up:** asset metadata validation, durable hosted storage and ownership, then run comparison and cost sensitivity.
 
 ## License
 
