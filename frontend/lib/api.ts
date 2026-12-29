@@ -73,12 +73,31 @@ export function runBacktest(body: BacktestRequest, { save = true }: { save?: boo
   });
 }
 
-export function runWalkForward(body: WalkForwardRequest) {
-  return request<WalkForwardResponse>("/walk-forward", {
+type Job = {
+  id: string;
+  status: "queued" | "running" | "succeeded" | "failed";
+  result: WalkForwardResponse | null;
+  error: string | null;
+};
+
+const POLL_MS = 1_000;
+const MAX_POLLS = 300;
+
+// Walk-forward can take a while, so it runs as a background job: submit it,
+// then ask for its status until it finishes.
+export async function runWalkForward(body: WalkForwardRequest): Promise<WalkForwardResponse> {
+  let job = await request<Job>("/walk-forward/jobs", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
+  for (let poll = 0; poll < MAX_POLLS; poll += 1) {
+    if (job.status === "succeeded" && job.result) return job.result;
+    if (job.status === "failed") throw new Error(job.error ?? "Walk-forward failed.");
+    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    job = await request<Job>(`/jobs/${job.id}`);
+  }
+  throw new Error("Walk-forward is still running after several minutes. Try a smaller date range.");
 }
 
 export function fetchRuns(limit = 20) {

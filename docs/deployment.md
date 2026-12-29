@@ -33,6 +33,13 @@ by default; use a project-specific expression only if exact URLs are impractical
 Remove any existing `https://.*\.vercel\.app` setting in Render to stop allowing
 unrelated Vercel apps. CORS controls browser access; it does not authenticate clients.
 
+## Database And Worker
+
+With nothing set, the API uses a SQLite file, which Render's free tier discards on
+redeploy. To keep history, create a PostgreSQL database and set `DATABASE_URL`.
+The job worker runs inside the API process. Set `WORKER_ENABLED=false` only if
+you deploy `python -m api.worker` as its own service.
+
 ## Public API Limits
 
 `POST /backtests`, replay and `POST /walk-forward` share 20 requests per client

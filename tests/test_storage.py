@@ -1,7 +1,12 @@
+import contextlib
 import os
 import sqlite3
 
-from alphanexus import storage
+import pytest
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
+
+from alphanexus import db, storage
 
 
 def sample_metrics(total_return: float) -> dict[str, float | int]:
@@ -63,34 +68,6 @@ def test_recent_runs_caps_an_oversized_limit(tmp_path, monkeypatch):
     assert len(storage.recent_runs(limit=10_000)) == 3
 
 
-def test_every_connection_is_closed(tmp_path, monkeypatch):
-    # sqlite3's own context manager commits but does not close, so a
-    # `with sqlite3.connect(...)` block leaks the connection until garbage
-    # collection. Track every connection storage opens and check each one
-    # is closed once the call returns.
-    monkeypatch.setenv("DATABASE_PATH", os.path.join(tmp_path, "test_runs.db"))
-    opened = []
-    real_connect = sqlite3.connect
-
-    def tracking_connect(*args, **kwargs):
-        connection = real_connect(*args, **kwargs)
-        opened.append(connection)
-        return connection
-
-    monkeypatch.setattr(storage.sqlite3, "connect", tracking_connect)
-
-    storage.save_run("AAPL", "sma_crossover", "2024-01-01", "2024-06-01", "1d", sample_metrics(0.10))
-    storage.recent_runs()
-
-    assert opened, "storage opened no connections"
-    for connection in opened:
-        try:
-            connection.execute("SELECT 1")
-        except sqlite3.ProgrammingError:
-            continue  # closed, as it should be
-        raise AssertionError("storage left a database connection open")
-
-
 def test_history_retains_only_the_newest_runs(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "bounded.db"))
     monkeypatch.setattr(storage, "HISTORY_MAX_RUNS", 3)
@@ -101,33 +78,41 @@ def test_history_retains_only_the_newest_runs(tmp_path, monkeypatch):
 
     runs = storage.recent_runs()
     assert [row["id"] for row in runs] == [saved_id, saved_id - 1, saved_id - 2]
-    with storage._connect() as connection:
-        assert connection.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 3
+    with db.engine().connect() as connection:
+        assert connection.execute(text("SELECT COUNT(*) FROM runs")).scalar() == 3
 
 
-def test_additive_migration_preserves_legacy_rows(tmp_path, monkeypatch):
-    monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "legacy.db"))
-    run_id = storage.save_run("AAPL", "sma_crossover", "2024-01-01", "2024-06-01", "1d", sample_metrics(.1))
-    # Recreate the prior schema: only runs, no experiment table or version.
-    with storage._connect() as connection:
-        connection.execute("DROP TABLE experiments")
-        connection.execute("PRAGMA user_version = 0")
-    storage._initialised.clear()
-    assert storage.recent_runs()[0]["id"] == run_id
-    assert storage.get_experiment(run_id)["snapshot"] is None
-    with storage._connect() as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 1
+@pytest.mark.sqlite_only
+def test_a_database_from_before_alembic_is_upgraded_in_place(tmp_path, monkeypatch):
+    path = tmp_path / "legacy.db"
+    monkeypatch.setenv("DATABASE_PATH", str(path))
+    with contextlib.closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute(
+            """CREATE TABLE runs (id INTEGER PRIMARY KEY AUTOINCREMENT,
+               created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, ticker TEXT NOT NULL, strategy TEXT NOT NULL,
+               start_date TEXT NOT NULL, end_date TEXT NOT NULL, interval TEXT NOT NULL,
+               total_return REAL NOT NULL, benchmark_return REAL NOT NULL, sharpe_ratio REAL NOT NULL,
+               max_drawdown REAL NOT NULL, trade_count INTEGER NOT NULL)"""
+        )
+        connection.execute(
+            "INSERT INTO runs (ticker, strategy, start_date, end_date, interval, total_return,"
+            " benchmark_return, sharpe_ratio, max_drawdown, trade_count)"
+            " VALUES ('AAPL', 'sma_crossover', '2024-01-01', '2024-06-01', '1d', 0.1, 0, 0, 0, 1)"
+        )
+
+    (run,) = storage.recent_runs()
+
+    assert run["ticker"] == "AAPL"
+    assert storage.get_experiment(run["id"])["snapshot"] is None
 
 
+@pytest.mark.sqlite_only
 def test_snapshot_failure_rolls_back_summary(tmp_path, monkeypatch):
-    import pytest
-
     monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "atomic.db"))
-    storage.init_db()
-    with storage._connect() as connection:
-        connection.execute("""CREATE TRIGGER fail_snapshot BEFORE INSERT ON experiments
-                              BEGIN SELECT RAISE(ABORT, 'forced failure'); END""")
-    with pytest.raises(sqlite3.IntegrityError):
+    with db.engine().begin() as connection:
+        connection.execute(text("""CREATE TRIGGER fail_snapshot BEFORE INSERT ON experiments
+                                   BEGIN SELECT RAISE(ABORT, 'forced failure'); END"""))
+    with pytest.raises(IntegrityError):
         storage.save_run("AAPL", "sma_crossover", "2024-01-01", "2024-06-01", "1d", sample_metrics(.1), {"data": 1})
     assert storage.recent_runs() == []
 
@@ -140,14 +125,12 @@ def test_snapshot_retention_cascades_and_bounds_payload_bytes(tmp_path, monkeypa
     ) for i in range(4)]
     assert storage.get_experiment(ids[0]) is None
     assert [run["id"] for run in storage.recent_runs()] == ids[-1:-3:-1]
-    with storage._connect() as connection:
-        assert connection.execute("SELECT COUNT(*) FROM experiments").fetchone()[0] == 2
-        assert connection.execute("SELECT SUM(size_bytes) FROM experiments").fetchone()[0] <= 25
+    with db.engine().connect() as connection:
+        assert connection.execute(text("SELECT COUNT(*) FROM experiments")).scalar() == 2
+        assert connection.execute(text("SELECT SUM(size_bytes) FROM experiments")).scalar() <= 25
 
 
 def test_oversized_snapshot_is_not_partially_saved(tmp_path, monkeypatch):
-    import pytest
-
     monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "size.db"))
     monkeypatch.setattr(storage, "MAX_SNAPSHOT_BYTES", 5)
     with pytest.raises(ValueError, match="save limit"):

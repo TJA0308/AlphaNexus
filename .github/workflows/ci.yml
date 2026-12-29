@@ -9,6 +9,15 @@ on:
 jobs:
   python:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: ci-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 2s --health-retries 30
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -30,6 +39,11 @@ jobs:
       # table to the run's summary page.
       - name: Run Python tests with coverage
         run: pytest --cov --cov-report=term --cov-report=markdown-append:$GITHUB_STEP_SUMMARY
+
+      - name: Run the tests again on PostgreSQL
+        run: pytest -q
+        env:
+          TEST_DATABASE_URL: postgresql://postgres:ci-only@localhost:5432/postgres
 
       - name: Run deterministic backtest benchmark
         run: make benchmark
@@ -146,3 +160,9 @@ jobs:
 
           docker logs alphanexus-api
           exit 1
+
+      - name: Verify the Compose stack runs a job end to end
+        run: |
+          trap 'docker compose logs; docker compose down --volumes' EXIT
+          docker compose up --detach --build
+          python3 scripts/smoke_test.py http://127.0.0.1:8000
