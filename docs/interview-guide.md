@@ -1,9 +1,9 @@
 # AlphaNexus: review and interview guide
 
 One document for understanding, assessing and defending the project. Checked on
-2026-12-29 on branch `feat/walk-forward-ui` (code at `a4e8f76`). The walk-forward
-tab and the asset warning were on that branch only at the time, not merged or
-deployed, so confirm what is on `main` and on the live site before describing them.
+2026-12-29; the accuracy review in section 2 was done at `a4e8f76`, before the two
+fixes, PostgreSQL support and the job queue. Confirm what is merged and deployed
+before describing it.
 
 AI tools were used to build this project. Present as your own work only what you
 directed, checked and can explain. Nothing here is something you "found" until you
@@ -109,7 +109,7 @@ that you can explain every line of the path from input to number.
 
 | Role | Strength | Why, and what is missing |
 | --- | --- | --- |
-| Backend / full-stack SWE | Good | API design, validation, error mapping, persistence, rate limiting, CI. Missing auth, a real database, load evidence |
+| Backend / full-stack SWE | Good | REST API design, PostgreSQL with migrations, job queue, observability, Docker Compose, CI. Missing auth and load evidence |
 | Fintech engineering | Good | Auditable ledger, explicit cost model, awareness of look-ahead. Missing data policies and calendars |
 | Test / developer tooling | Good | Several test layers, deterministic fixtures, replay |
 | Data engineering | Partial | Snapshots with hashes and provenance. No pipeline or scale |
@@ -118,20 +118,21 @@ that you can explain every line of the path from input to number.
 
 ### Resume bullets (verified on this branch)
 
-Use two or three, only after the branch is merged, and only if you can explain them.
+Use three, only after the work is merged, and only if you can explain every term.
+Nothing here has been load tested or run in production on PostgreSQL.
 
-- Built a backtesting web app (Python/pandas, FastAPI, SQLite,
-  Next.js/TypeScript) simulating three long-only strategies with fees and
-  slippage, with saved, replayable runs and rolling walk-forward evaluation.
-- Tested it with 229 Python tests (98% line coverage), 65 frontend unit tests,
-  17 browser scenarios on desktop and mobile viewports, and an end-to-end
-  browser-to-database test, with CI checks for lint, tests, build and container health.
+- Built a backtesting web app (Python, FastAPI, SQLAlchemy, PostgreSQL/SQLite,
+  Next.js/TypeScript) with REST APIs, Alembic migrations, replayable saved runs
+  and walk-forward evaluation.
+- Added an asynchronous job queue on PostgreSQL (`FOR UPDATE SKIP LOCKED`, retries,
+  backpressure), structured JSON logging with request IDs, and Prometheus metrics.
+- Tested with 242 Python tests (95% line coverage) run on SQLite and PostgreSQL,
+  67 frontend unit tests and Playwright browser tests, with GitHub Actions CI and
+  Docker Compose.
 - Cut simulation time on 50,000 synthetic bars from about 2.6 s to about 0.1 s
   by replacing pandas `iterrows()` with a NumPy-array loop (local measurement).
 
 Re-run the counts before quoting them (commands in the [README](../README.md#testing-and-ci)).
-Measured here: 72/72 benchmark scenarios, median 21 ms and p95 26 ms on Windows,
-Python 3.13.6, pandas 3.1.2. CI itself was not run for the unpushed commits.
 
 ## 5. How it works
 
@@ -146,7 +147,7 @@ create_backtest() (api/main.py) Pydantic, rate limit, config checks
     cash/shares loop
     summarize_performance()     metrics.py
   backtest_response()           typed response
-  make_snapshot(), save_run()   experiments.py, storage.py (SQLite)
+  make_snapshot(), save_run()   experiments.py, storage.py (SQLite or PostgreSQL)
 page.tsx                        metrics, charts, ledger, exports
 ```
 
@@ -222,7 +223,7 @@ data, and the number flatters them. **Method:** choose on a train window, then
 measure that unchanged choice on the bars after it; move forward by one test
 length and repeat.
 
-Code: `buildGrid` (`lib/walkforward.ts`) → `POST /walk-forward` →
+Code: `buildGrid` (`lib/walkforward.ts`) → `POST /walk-forward/jobs` → worker →
 `create_walk_forward` (checks size with `check_walk_forward_work`) →
 `walk_forward` → `split_windows`, `optimize`, `run_backtest`. Nothing is saved.
 
@@ -282,9 +283,38 @@ deviation (grows with √T). It assumes independent returns.
 **How is Wilder RSI different from a plain EWM?** It seeds the average with the
 mean of the first window of changes, then applies `(previous x (n-1) + new) / n`.
 
-**Why SQLite?** One small server, simple transactions, no service to run. The free
-host's disk is temporary, so history does not survive redeploys. Multi-user needs
-a managed database and accounts.
+**Why SQLite and PostgreSQL?** SQLite needs no server, so a fresh checkout just
+runs. PostgreSQL is for when history must survive redeploys or several processes
+share it. SQLAlchemy lets one set of queries serve both; CI runs the tests on
+each. The live free deployment uses SQLite unless `DATABASE_URL` is set.
+
+**Why migrations?** To change the schema of a database that already has rows.
+Alembic records the applied version. The first migration skips existing tables,
+so databases from before it upgrade in place.
+
+**Why a job queue?** A walk-forward can take seconds. The API answers `202` at
+once and the client polls, so no request is held open while it computes.
+
+**How do two workers avoid running the same job?** On PostgreSQL the claim uses
+`FOR UPDATE SKIP LOCKED`: a second worker passes over the locked row. The update
+also requires `status = 'queued'`, which is what protects SQLite.
+
+**What if a worker dies mid-job?** After 5 minutes the job is queued again, up to
+3 attempts. So delivery is at least once. That is safe here because a job only
+computes; a job that sent money or email would need an idempotency key.
+
+**Why not Redis or Celery?** One more service to run, for a queue capped at 50
+jobs. I would change that if polling the database showed up as load.
+
+**Why poll, not WebSockets?** Simpler, works through any proxy, and one request a
+second is cheap for jobs that last seconds.
+
+**How would you debug a slow request in production?** Find its `X-Request-ID` in
+the JSON logs; check the latency histogram at `/metrics` to see if it is one
+route or all of them. There is no tracing or alerting.
+
+**What is missing for real production?** Authentication, a shared rate limiter,
+protected `/metrics`, per-user job ownership, and load testing.
 
 **Does CORS secure the API?** No. It only restricts browsers. The API is public
 and unauthenticated; anyone can read saved runs.
@@ -315,7 +345,8 @@ indicators would add little.
 3. Redo the walk-forward example, then read `walkforward.py`.
 4. Trace one request with the browser's network tab: `page.tsx` → `lib/api.ts` →
    `api/main.py` → `data.py`.
-5. Save, reopen and replay a run; read `experiments.py` and `storage.py`.
+5. Save, reopen and replay a run; read `experiments.py`, `storage.py` and `db.py`.
+   Then start `docker compose up` and follow one job through `jobs.py` and `worker.py`.
 6. Run the tests and benchmark; open one test per area and explain what would
    make it fail.
 7. Reproduce two defects from section 2. Try fixing one yourself, test first.

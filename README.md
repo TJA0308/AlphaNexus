@@ -30,7 +30,7 @@
 | | |
 | --- | --- |
 | **What it does** | Loads market data, runs one of three rule-based strategies, simulates a long-only portfolio with fees and slippage, and compares it with buy-and-hold. Walk-forward evaluation tunes on one period and scores on the next |
-| **Stack** | Python engine (pandas, NumPy) → FastAPI + SQLite → Next.js / TypeScript dashboard, deployed on Render and Vercel |
+| **Stack** | Python engine (pandas, NumPy) → FastAPI + SQLAlchemy (SQLite or PostgreSQL), background job queue → Next.js / TypeScript dashboard, deployed on Render and Vercel |
 | **Correctness** | Signals trade one bar after they are observed (no look-ahead), and too-short windows are refused rather than reported as a 0% return |
 | **Tests** | Python regression tests with a 90% coverage gate, frontend unit tests, desktop + phone browser tests, and a 72-scenario deterministic benchmark, all run in CI |
 | **Performance** | Execution loop over NumPy arrays: 50,000 synthetic bars in about 0.1 s, down from about 2.6 s with `iterrows()` (one Windows laptop) |
@@ -224,6 +224,9 @@ Interactive docs: **[alphanexus-api.onrender.com/docs](https://alphanexus-api.on
 | `GET` | `/backtests/{id}` | Reopen/export a complete saved experiment |
 | `POST` | `/backtests/{id}/replay` | Verify saved inputs reproduce the original result without downloads |
 | `POST` | `/walk-forward` | Tune on each train window and score on the following test window; not saved |
+| `POST` | `/walk-forward/jobs` | The same work as a background job; returns `202` and a `Location` |
+| `GET` | `/jobs/{job_id}` | Job status, and the result once it has succeeded |
+| `GET` | `/ready`, `/metrics` | Database check; Prometheus metrics |
 
 New manual runs save their settings, input prices, original results and engine
 provenance together. History offers Open and Clone settings; saved results offer
@@ -286,6 +289,13 @@ curl -X POST "https://alphanexus-api.onrender.com/backtests?save=false" \
 ```
 
 </details>
+
+## Backend operations
+
+- **Database:** SQLite by default. Set `DATABASE_URL` for PostgreSQL. Alembic migrations run on first use, under an advisory lock on PostgreSQL.
+- **Background jobs:** the queue is a database table. Workers claim rows with `SELECT ... FOR UPDATE SKIP LOCKED`, a job whose worker disappears is retried up to three times, and the queue holds at most 50 pending jobs. The worker runs inside the API, or separately with `python -m api.worker`.
+- **Observability:** every response carries `X-Request-ID`, each request writes one JSON log line, and `/metrics` exposes request counts, latencies and job outcomes. A separate worker process does not export its own job metrics.
+- **Docker Compose:** `docker compose up --build` starts the API, a worker and PostgreSQL.
 
 ## Run it locally
 
@@ -367,7 +377,8 @@ docker run -p 8000:8000 alphanexus-api
 - **Engine:** signal lag, warm-up refusal, fees and slippage direction, allocation, exactly-zero cash after a full entry, open positions at the end, trade-ledger accuracy
 - **Metrics:** drawdown, Sharpe (including annualization and the undefined first return), win rate counted on exits
 - **Data:** validated timestamps and OHLCV, caching and cache expiry, ambiguous empty responses and malformed provider data (502)
-- **Storage:** round trip, ordering, limit clamping, and that every SQLite connection is actually closed
+- **Storage:** round trip, ordering, limit clamping, rollback and upgrading a database made before migrations; CI repeats the suite on PostgreSQL
+- **Jobs:** each job is claimed once, abandoned jobs are retried then failed, and crashes do not leak details
 - **API:** status codes, the response schema of every endpoint, persistence and `save=false`
 - **Frontend:** the API client (both FastAPI error shapes, timeouts), CSV escaping (RFC 4180), form validation, loading messages
 - **Browser:** the example run on first visit (sent with `save=false`), every chart actually drawing a series, switching strategy, the trade ledger and history tabs, a 422 shown as a message rather than a crash, the cold-start notice, disabled Run on bad dates, and no sideways scrolling on a phone. The drawdown-chart test fails if the original `<Area>`-in-`<LineChart>` bug is reintroduced.
@@ -393,7 +404,9 @@ alphanexus/             Python engine (no web dependencies)
   backtest.py             Cash, shares, fees, slippage, realized PnL
   metrics.py              Return, drawdown, Sharpe, win rate
   walkforward.py          Rolling train/test windows, per-window tuning
-  storage.py              SQLite run history
+  db.py, migrations/      SQLAlchemy tables and Alembic migrations
+  storage.py              Run history
+  jobs.py                 Database-backed job queue
 api/main.py             FastAPI routes, request and response models
 frontend/
   app/                    Next.js page, styles, icon

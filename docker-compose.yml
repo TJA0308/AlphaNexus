@@ -1,0 +1,40 @@
+# The API, a separate job worker and PostgreSQL:  docker compose up --build
+# Local development only: the database password below is not a secret.
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: alphanexus
+      POSTGRES_PASSWORD: local-only
+      POSTGRES_DB: alphanexus
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U alphanexus"]
+      interval: 2s
+      retries: 30
+
+  api:
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      DATABASE_URL: postgresql://alphanexus:local-only@db:5432/alphanexus
+      WORKER_ENABLED: "false"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  worker:
+    build: .
+    command: ["python", "-m", "api.worker"]
+    environment:
+      DATABASE_URL: postgresql://alphanexus:local-only@db:5432/alphanexus
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pgdata:

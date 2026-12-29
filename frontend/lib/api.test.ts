@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { errorMessage, fetchExperiment, fetchRuns, replayExperiment, runBacktest } from "./api";
-import type { BacktestRequest } from "./types";
+import { errorMessage, fetchExperiment, fetchRuns, replayExperiment, runBacktest, runWalkForward } from "./api";
+import type { BacktestRequest, WalkForwardRequest } from "./types";
 
 const request: BacktestRequest = {
   ticker: "AAPL",
@@ -99,6 +99,41 @@ describe("runBacktest", () => {
 
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));
     await expect(runBacktest(request)).rejects.toThrow(/Could not reach the API/);
+  });
+});
+
+describe("runWalkForward", () => {
+  const body = {} as WalkForwardRequest;
+  const job = (status: string, rest: object = {}) => jsonResponse(200, { id: "j1", status, result: null, error: null, ...rest });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("submits a job and polls until the result is ready", async () => {
+    vi.useFakeTimers();
+    const result = { ticker: "AAPL" };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(job("queued"))
+      .mockResolvedValueOnce(job("running"))
+      .mockResolvedValueOnce(job("succeeded", { result }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const pending = runWalkForward(body);
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    await expect(pending).resolves.toEqual(result);
+    expect(fetchMock.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+      "/walk-forward/jobs",
+      "/jobs/j1",
+      "/jobs/j1",
+    ]);
+  });
+
+  it("surfaces the reason a job failed", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(job("failed", { error: "not enough data" })));
+    await expect(runWalkForward(body)).rejects.toThrow("not enough data");
   });
 });
 

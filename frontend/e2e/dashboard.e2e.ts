@@ -206,10 +206,13 @@ test("excessive costs are rejected before submitting", async ({ page }) => {
 test("walk-forward sends a bounded grid and shows every window", async ({ page }) => {
   await stubApi(page, { body: smaResult });
   let sent: { grid: unknown[]; train_bars: number; test_bars: number } | undefined;
-  await page.route("**/walk-forward", (route) => {
+  await page.route("**/walk-forward/jobs", (route) => {
     sent = route.request().postDataJSON();
-    return route.fulfill({ json: walkForward });
+    return route.fulfill({ status: 202, json: { id: "job1", status: "queued", result: null, error: null } });
   });
+  await page.route("**/jobs/job1", (route) =>
+    route.fulfill({ json: { id: "job1", status: "succeeded", result: walkForward, error: null } }),
+  );
   await page.goto("/");
   await expect(page.locator(".badge").first()).toHaveText("AAPL");
 

@@ -2,15 +2,19 @@ from __future__ import annotations
 
 import logging
 import os
-import sqlite3
+import threading
+from contextlib import asynccontextmanager
 from datetime import date, datetime
 from typing import Literal
 
 import pandas as pd
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
+from alphanexus import db, jobs
 from alphanexus.backtest import BacktestConfig, run_backtest
 from alphanexus.data import TICKER_PATTERN, MarketDataUnavailable, fetch_prices
 from alphanexus.experiments import engine_provenance, make_snapshot, results_match, snapshot_prices
@@ -19,6 +23,8 @@ from alphanexus.strategies import StrategyConfig, StrategyName, warmup_bars
 from alphanexus.validation import MAX_COST_BPS, MAX_STARTING_CASH, MAX_WINDOW
 from alphanexus.walkforward import split_windows, walk_forward
 from api.limits import BacktestLimiter
+from api.observability import instrument
+from api.worker import work
 
 logger = logging.getLogger(__name__)
 
@@ -210,7 +216,22 @@ class RunSummary(BaseModel):
     has_snapshot: bool
 
 
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Run a job worker beside the API unless a separate one is deployed."""
+    stop = threading.Event()
+    worker = None
+    if os.getenv("WORKER_ENABLED", "true") != "false":
+        worker = threading.Thread(target=work, args=(stop,), daemon=True)
+        worker.start()
+    yield
+    stop.set()
+    if worker:
+        worker.join(timeout=10)
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title="AlphaNexus Backtesting API",
     version="1.0.1",
     description="Backtest simple trading strategies and return risk/performance analytics.",
@@ -227,9 +248,24 @@ app.add_middleware(
 )
 
 
+instrument(app)
+
+
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.get("/ready")
+def ready() -> dict[str, str]:
+    """Unlike /health, also checks that the database answers."""
+    try:
+        with db.engine().connect() as connection:
+            connection.execute(text("SELECT 1"))
+    except SQLAlchemyError as exc:
+        logger.exception("database is not reachable")
+        raise HTTPException(status_code=503, detail="Database unavailable.") from exc
+    return {"status": "ready"}
 
 
 @app.get("/strategies", response_model=list[StrategyInfo])
@@ -248,7 +284,7 @@ def list_backtests(limit: int = Query(default=20, ge=1, le=100)) -> list[dict]:
     # runs table in one response.
     try:
         return recent_runs(limit)
-    except sqlite3.Error as exc:
+    except SQLAlchemyError as exc:
         logger.exception("could not read run history")
         raise HTTPException(status_code=503, detail="Run history is temporarily unavailable.") from exc
 
@@ -321,7 +357,7 @@ def result_payload(response: BacktestResponse) -> dict:
 def load_experiment(run_id: int) -> dict:
     try:
         experiment = get_experiment(run_id)
-    except sqlite3.Error as exc:
+    except SQLAlchemyError as exc:
         logger.exception("could not read experiment")
         raise HTTPException(status_code=503, detail="Saved experiments are temporarily unavailable.") from exc
     if experiment is None:
@@ -400,7 +436,7 @@ def create_backtest(
                 snapshot=snapshot,
             )
             response.saved = True
-        except (sqlite3.Error, ValueError):
+        except (SQLAlchemyError, ValueError):
             # History is a convenience; a locked or read-only database should
             # not throw away a backtest that already succeeded.
             logger.exception("could not save backtest run to history")
@@ -423,27 +459,23 @@ def check_walk_forward_work(bars: int, request: WalkForwardRequest) -> None:
         )
 
 
-@app.post("/walk-forward", response_model=WalkForwardResponse)
-def create_walk_forward(request: WalkForwardRequest, http_request: Request) -> WalkForwardResponse:
-    """Tune on each train window, score the choice on the bars that follow. Nothing is saved."""
-    enforce_backtest_limit(http_request)
+def validate_walk_forward(request: WalkForwardRequest) -> tuple[list[StrategyConfig], BacktestConfig]:
+    """Everything that can be rejected before downloading prices."""
     if request.start >= request.end:
-        raise HTTPException(status_code=400, detail="start date must be before end date")
+        raise ValueError("start date must be before end date")
+    grid = [strategy_config(request.strategy, params) for params in request.grid]
+    # Every candidate is scored on the train bars after the longest warm-up,
+    # so require that to be at least half of the train window.
+    if max(warmup_bars(config) for config in grid) > request.train_bars // 2:
+        raise ValueError("the longest indicator window must fit within half of the train window")
+    return grid, portfolio_config(request)
 
-    try:
-        grid = [strategy_config(request.strategy, params) for params in request.grid]
-        # Every candidate is scored on the train bars after the longest warm-up,
-        # so require that to be at least half of the train window.
-        if max(warmup_bars(config) for config in grid) > request.train_bars // 2:
-            raise ValueError("the longest indicator window must fit within half of the train window")
-        portfolio = portfolio_config(request)
-        prices = fetch_prices(request.ticker.upper(), request.start, request.end, request.interval)
-        check_walk_forward_work(len(prices), request)
-        result = walk_forward(prices, grid, request.train_bars, request.test_bars, portfolio)
-    except MarketDataUnavailable as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+def compute_walk_forward(request: WalkForwardRequest) -> WalkForwardResponse:
+    grid, portfolio = validate_walk_forward(request)
+    prices = fetch_prices(request.ticker.upper(), request.start, request.end, request.interval)
+    check_walk_forward_work(len(prices), request)
+    result = walk_forward(prices, grid, request.train_bars, request.test_bars, portfolio)
 
     dates = prices["date"]
     windows = [
@@ -466,3 +498,56 @@ def create_walk_forward(request: WalkForwardRequest, http_request: Request) -> W
         mean_train_sharpe=result.mean_train_sharpe, mean_test_sharpe=result.mean_test_sharpe,
         sharpe_degradation=result.sharpe_degradation,
     )
+
+
+@app.post("/walk-forward", response_model=WalkForwardResponse)
+def create_walk_forward(request: WalkForwardRequest, http_request: Request) -> WalkForwardResponse:
+    """Tune on each train window, score the choice on the bars that follow. Nothing is saved."""
+    enforce_backtest_limit(http_request)
+    try:
+        return compute_walk_forward(request)
+    except MarketDataUnavailable as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def run_walk_forward_job(request: dict) -> dict:
+    return compute_walk_forward(WalkForwardRequest.model_validate(request)).model_dump(mode="json")
+
+
+class Job(BaseModel):
+    id: str
+    status: Literal["queued", "running", "succeeded", "failed"]
+    result: WalkForwardResponse | None = None
+    error: str | None = None
+
+
+@app.post("/walk-forward/jobs", response_model=Job, status_code=202)
+def submit_walk_forward(request: WalkForwardRequest, http_request: Request, response: Response) -> Job:
+    """Queue a walk-forward run and return at once. Poll the Location for the result."""
+    enforce_backtest_limit(http_request)
+    try:
+        validate_walk_forward(request)
+        job_id = jobs.submit(request.model_dump(mode="json"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except jobs.QueueFull as exc:
+        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "10"}) from exc
+    except SQLAlchemyError as exc:
+        logger.exception("could not queue a job")
+        raise HTTPException(status_code=503, detail="Background jobs are temporarily unavailable.") from exc
+    response.headers["Location"] = f"/jobs/{job_id}"
+    return Job(id=job_id, status="queued")
+
+
+@app.get("/jobs/{job_id}", response_model=Job)
+def read_job(job_id: str) -> Job:
+    try:
+        job = jobs.get(job_id)
+    except SQLAlchemyError as exc:
+        logger.exception("could not read a job")
+        raise HTTPException(status_code=503, detail="Background jobs are temporarily unavailable.") from exc
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found. It may have expired.")
+    return Job.model_validate(job)

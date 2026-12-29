@@ -8,7 +8,6 @@ on what a provider happens to be serving today.
 
 import json
 import os
-import sqlite3
 import subprocess
 import sys
 from datetime import datetime, timedelta
@@ -17,7 +16,10 @@ import pandas as pd
 import pytest
 from fastapi import Request
 from fastapi.testclient import TestClient
+from sqlalchemy import update
+from sqlalchemy.exc import SQLAlchemyError
 
+from alphanexus import db
 from alphanexus.data import MarketDataUnavailable
 from api.limits import BacktestLimiter
 from api.main import app, client_address
@@ -437,6 +439,8 @@ def test_saved_experiment_reopens_and_replays_after_process_restart(client, stub
 import json, sys
 from fastapi import Request
 from fastapi.testclient import TestClient
+from sqlalchemy import update
+from sqlalchemy.exc import SQLAlchemyError
 import api.main as api
 def forbidden(*args, **kwargs):
     raise AssertionError('replay downloaded market data')
@@ -469,7 +473,7 @@ def test_replay_survives_hourly_daylight_saving_offsets(client, monkeypatch):
 
 def test_failed_save_returns_result_and_an_explicit_warning(client, stub_market_data, monkeypatch):
     def fail(**kwargs):
-        raise sqlite3.OperationalError("locked")
+        raise SQLAlchemyError("locked")
 
     monkeypatch.setattr("api.main.save_run", fail)
     response = client.post("/backtests", json=valid_request())
@@ -492,6 +496,13 @@ def test_missing_and_legacy_experiments_are_distinguished(client):
     assert not client.get("/backtests").json()[0]["has_snapshot"]
 
 
+def overwrite_snapshot(run_id: int, snapshot: dict) -> None:
+    with db.engine().begin() as connection:
+        connection.execute(
+            update(db.experiments).where(db.experiments.c.run_id == run_id).values(snapshot_json=json.dumps(snapshot))
+        )
+
+
 def test_replay_rejects_corrupted_prices_and_reports_changed_results(client, stub_market_data):
     from alphanexus import storage
 
@@ -499,12 +510,10 @@ def test_replay_rejects_corrupted_prices_and_reports_changed_results(client, stu
     run_id = saved["run_id"]
     snapshot = storage.get_experiment(run_id)["snapshot"]
     snapshot["result"]["metrics"]["ending_equity"] += 1
-    with storage._connect() as connection:
-        connection.execute("UPDATE experiments SET snapshot_json = ? WHERE run_id = ?", (json.dumps(snapshot), run_id))
+    overwrite_snapshot(run_id, snapshot)
     assert client.post(f"/backtests/{run_id}/replay").json()["matches"] is False
     snapshot["dataset"]["rows"][0]["close"] += 1
-    with storage._connect() as connection:
-        connection.execute("UPDATE experiments SET snapshot_json = ? WHERE run_id = ?", (json.dumps(snapshot), run_id))
+    overwrite_snapshot(run_id, snapshot)
     response = client.post(f"/backtests/{run_id}/replay")
     assert response.status_code == 409
     assert "integrity" in response.json()["detail"]
@@ -519,7 +528,7 @@ def test_replays_share_the_backtest_rate_limit(client, stub_market_data, monkeyp
 
 def test_unavailable_history_is_a_service_error(client, monkeypatch):
     def fail(*args):
-        raise sqlite3.OperationalError("read failure")
+        raise SQLAlchemyError("read failure")
 
     monkeypatch.setattr("api.main.recent_runs", fail)
     monkeypatch.setattr("api.main.get_experiment", fail)
