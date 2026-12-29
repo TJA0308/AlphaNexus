@@ -134,11 +134,16 @@ def run_backtest(
     # which drags the standard deviation and the mean toward zero. Consumers
     # that need a number (the metrics layer) drop it explicitly.
     df["strategy_return"] = df["portfolio_value"].pct_change()
-    df["benchmark_value"] = config.starting_cash * (df["close"] / float(df["close"].iloc[0]))
+    # Buy-and-hold enters on the first bar the strategy could, so warm-up (and,
+    # in walk-forward, the train slice) is cash on both sides of the comparison.
+    first_tradable = max(required_bars - 1, trade_start)
+    growth = df["close"] / float(df["close"].iloc[first_tradable])
+    growth.iloc[:first_tradable] = 1.0
+    df["benchmark_value"] = config.starting_cash * growth
     df["benchmark_return"] = df["benchmark_value"].pct_change()
     df["drawdown"] = df["portfolio_value"] / df["portfolio_value"].cummax() - 1
 
-    metrics = summarize_performance(df, config.interval)
+    metrics = summarize_performance(df, config.interval, first_bar=first_tradable)
     if not np.isfinite(df[["portfolio_value", "benchmark_value", "shares", "cash"]].to_numpy()).all():
         raise ValueError("price range produces non-finite portfolio values; use a smaller range or capital")
     if not all(np.isfinite(value) for value in metrics.values()):

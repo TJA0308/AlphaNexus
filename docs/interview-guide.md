@@ -33,7 +33,7 @@ evidence that any strategy works, and there are no known users.
 | Buy | $1,000, close 14, 100 bps fee and slippage | Fill 14.14, fee 9.901, 70.0211 shares, cash exactly 0. Matches |
 | Sell | Same shares at close 9 | Fill 8.91, fee 6.239, cash 617.65, PnL -382.35. Matches |
 | 50% allocation | Same series | Cash 500 after entry, 808.82 at end. Matches |
-| Return, drawdown | Same series | -38.235% and -38.235% (benchmark -10%). Matches |
+| Return, drawdown | Same series | -38.235% and -38.235% (benchmark -25%, from bar 3, the first bar SMA 2/3 can trade). Matches |
 | Sharpe | mean / sample std x √252 by hand | -10.549 both ways |
 | RSI | closes 10, 11, 10, 12, 11, 13, window 3 | 75, 54.545, 75 (Wilder smoothing). Matches |
 | Bollinger | closes 1 to 5, window 5, width 2 | Upper 6.162. Uses the **sample** standard deviation; the population version would give 5.828 |
@@ -44,12 +44,13 @@ evidence that any strategy works, and there are no known users.
 ### Defects and misleading behavior
 
 No calculation in the table was wrong. These are the problems found, worst first.
-None is fixed; this review changed documentation only.
+Two more were found and have since been fixed, each with a regression test:
+buy-and-hold was invested during the indicator warm-up while the strategy could
+not be (+65.1% against +49.4% on a steady rise), and narrow Bollinger windows
+with a wide band silently never traded. Those below are still open.
 
 | Severity | Problem | Reproduction |
 | --- | --- | --- |
-| Medium | A normal backtest includes the indicator warm-up in the measured period. The strategy is forced to hold cash while buy-and-hold is invested from bar 1, which lowers its return and Sharpe against the benchmark | 252 bars rising 0.2% a day, SMA 17/50, no costs: strategy +49.4%, buy-and-hold +65.1%. The whole gap is warm-up |
-| Medium | Bollinger settings where `band_std >= (window-1)/√window` can never trade, and report 0.00% with no warning. With width 2 this is every window of 5 or less | `band_window=5, band_std=2` on closes `[100]*10 + [200, 400, 800, 1600, 3200]`: 0 trades, 0.0 return |
 | Medium (interpretation) | Walk-forward "degradation" is expected to be positive even when there is nothing to find, because the train score is the best of several. The screen gives no noise estimate | 100 random walks, 504 bars, 6 SMA pairs, 120/30, default costs: mean train Sharpe 0.69, mean test -0.34, degradation positive in 97 of 100 |
 | Low | A position open at the end is valued at the close with no exit cost. This also applies to every walk-forward test window | $1,000, closes 10 to 14, SMA 2/3, 100 bps each: reported 1,055.70; selling would leave 1,034.69 |
 | Low | A candidate that never trades scores 0 and beats every losing candidate | Closes `[10,11,12,11,10,9,8,7,6,5]`, RSI window 2: oversold 0.001 (no trades) is chosen over oversold 60 (Sharpe -22) |
@@ -89,7 +90,8 @@ fees and cash per trade; saves inputs so a result can be replayed.
 **What a reviewer would expect and will not see:**
 
 - Dividends (price return only, on both sides)
-- Costs on buy-and-hold, and warm-up data from before the start date
+- Costs on buy-and-hold, and warm-up data from before the start date (both sides
+  wait through the warm-up instead, so part of the chosen range is unused)
 - Benchmark Sharpe and drawdown: only its total return is reported, so risk
   cannot be compared
 - CAGR, volatility, exposure time (share of bars invested), Sortino, risk-free rate
@@ -267,8 +269,8 @@ history is bias the code cannot remove.
 O(n). The speedup came from avoiding per-row pandas objects, not a new algorithm.
 
 **Why does your strategy lose to buy-and-hold?** Time out of the market,
-including warm-up, plus costs. In a rising market that is expected. The warm-up
-part is a flaw in the comparison; the fix is loading earlier bars.
+plus costs. In a rising market that is expected. Warm-up is not the reason: both
+sides start on the first bar the strategy can trade.
 
 **What does a Sharpe of 1.5 mean here?** Little by itself: one asset, one period,
 no risk-free rate, standard error near 1 for a year of daily data, and possibly
@@ -298,12 +300,12 @@ synthetic prices; nothing tests the live provider.
 3 strategies. No network, rendering or load.
 
 **Worst weakness?** Pick one from section 2, reproduce it live, and say how you
-would fix it: for the warm-up, fetch extra earlier bars and start both strategy
-and benchmark at the chosen date; for Bollinger, reject settings that can never
-trigger.
+would fix it. A good second story is a fixed one: buy-and-hold used to be invested
+during the warm-up. Both sides now start together; loading earlier bars would be
+better still, because no part of the chosen range would be wasted.
 
-**What next?** Fair benchmark comparison (warm-up, costs, benchmark Sharpe and
-drawdown), next-open fills, dividends, then uncertainty estimates. More
+**What next?** Fuller benchmark comparison (pre-loaded warm-up bars, costs, Sharpe
+and drawdown), next-open fills, dividends, then uncertainty estimates. More
 indicators would add little.
 
 ## 8. Study order

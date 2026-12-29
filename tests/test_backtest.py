@@ -4,6 +4,7 @@ import pandas as pd
 import pytest
 
 from alphanexus.backtest import BacktestConfig, run_backtest
+from alphanexus.metrics import sharpe_ratio
 from alphanexus.strategies import StrategyConfig, warmup_bars
 
 
@@ -442,6 +443,29 @@ def test_the_benchmark_tracks_buy_and_hold():
     result, metrics = run_backtest(two_round_trips(), CROSSOVER, BacktestConfig(starting_cash=10_000))
 
     closes = result["close"]
-    expected = closes.iloc[-1] / closes.iloc[0] - 1
+    expected = closes.iloc[-1] / closes.iloc[warmup_bars(CROSSOVER) - 1] - 1
 
     assert metrics["benchmark_return"] == pytest.approx(expected)
+
+
+def test_benchmark_and_sharpe_skip_the_bars_the_strategy_cannot_trade():
+    prices = pd.DataFrame({"date": pd.date_range("2024-01-01", periods=40), "close": [10.0 + i for i in range(40)]})
+    config = StrategyConfig(name="sma_crossover", fast_window=3, slow_window=10)
+
+    result, metrics = run_backtest(prices, config, BacktestConfig(fee_bps=0, slippage_bps=0))
+
+    first = warmup_bars(config) - 1
+    assert (result["benchmark_value"].iloc[: first + 1] == 10_000).all()
+    # Same entry bar and no costs, so a fully invested strategy matches buy-and-hold.
+    assert metrics["benchmark_return"] == pytest.approx(metrics["total_return"])
+    assert metrics["sharpe_ratio"] == pytest.approx(sharpe_ratio(result["strategy_return"].iloc[first:]))
+
+
+@pytest.mark.parametrize("window, width, tradable", [(5, 2.0, False), (5, 1.7, True), (6, 2.0, True), (2, 1.0, False)])
+def test_bollinger_settings_that_can_never_trade_are_refused(window, width, tradable):
+    config = StrategyConfig(name="bollinger_breakout", band_window=window, band_std=width)
+    if tradable:
+        config.validate()
+    else:
+        with pytest.raises(ValueError, match="never trade"):
+            config.validate()

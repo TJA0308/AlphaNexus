@@ -441,8 +441,8 @@ See the [review and interview guide](docs/interview-guide.md) for verified behav
 - Open positions are valued at the final close rather than force-sold
 - Prices are split-adjusted but **not dividend-adjusted**, so neither side earns dividends
 - Buy-and-hold is shown **without** costs, which makes it a slightly harder benchmark to beat
-- Indicator warm-up is inside the measured period: the strategy sits in cash while buy-and-hold is already invested
-- Bollinger Bands use the sample standard deviation; with width 2, windows of 5 bars or fewer can never signal an entry
+- Buy-and-hold and Sharpe start on the first bar the strategy can trade; the warm-up bars before it count for neither side
+- Bollinger Bands use the sample standard deviation; settings that could never be broken (such as 5 bars with width 2) are rejected
 - Walk-forward results are not saved or replayable, and have no per-window buy-and-hold comparison; ordinary backtests are still in-sample
 - Annualization and USD formatting assume US equities. Crypto, currency, futures and non-US symbols still run; the dashboard warns when the symbol's shape shows it, but nothing verifies exchange or currency metadata, and the API returns no warning
 - Exchange-calendar completeness and exclusion of partial current bars are not yet enforced
