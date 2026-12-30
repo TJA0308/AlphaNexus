@@ -13,8 +13,8 @@
     "e2e:integration": "playwright test --config=playwright.integration.config.ts"
   },
   "dependencies": {
-    "@radix-ui/react-slider": "^1.7.1",
-    "@radix-ui/react-tabs": "^1.2.6",
+    "@radix-ui/react-slider": "^1.7.3",
+    "@radix-ui/react-tabs": "^1.2.8",
     "next": "^15.5.31",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
